@@ -8,6 +8,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { createClient } from '@/lib/supabase/server';
+import { consumeAiQuota, quotaExceededResponse } from '@/lib/usage/quota';
 import {
   fillInPremadeCharacter,
   MAX_PREMADE_GENERATIONS,
@@ -93,6 +94,12 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
   }
   if (!body.existing) {
     return NextResponse.json({ error: 'Missing current character state' }, { status: 400 });
+  }
+
+  // Per-user daily cap (the per-campaign cap above resets with every new
+  // campaign). Fails open on RPC error; see lib/usage/quota.ts.
+  if (!(await consumeAiQuota(supabase, 'character_generate')).allowed) {
+    return quotaExceededResponse('character_generate');
   }
 
   try {

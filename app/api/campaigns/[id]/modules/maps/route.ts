@@ -22,6 +22,7 @@ import {
   recordPageResult,
 } from '@/lib/rag/map-scans';
 import { authAndCampaign, downloadModuleFile } from '@/lib/campaigns/module-file-access';
+import { consumeAiQuota, quotaExceededResponse } from '@/lib/usage/quota';
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -72,6 +73,14 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
   if (fileName instanceof NextResponse) return fileName;
 
   const { supabase, user } = access;
+
+  // Per-user daily cap: finding map pages sends a thumbnail of every page to
+  // a vision model. Checked before claiming so a refused request never leaves
+  // the scan locked. Fails open on RPC error; see lib/usage/quota.ts.
+  if (!(await consumeAiQuota(supabase, 'map_scan_start')).allowed) {
+    return quotaExceededResponse('map_scan_start');
+  }
+
   try {
     if (!(await claimNewScan(supabase, id, user.id, fileName))) {
       return NextResponse.json(BUSY, { status: 409 });
@@ -108,6 +117,15 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
   if (fileName instanceof NextResponse) return fileName;
 
   const { supabase, user } = access;
+
+  // Per-user daily cap: each POST reads one map page with one vision call.
+  // Checked before claiming the scan so a refused request never leaves the
+  // scan locked. The client only POSTs while the scan has an unread page, so
+  // this counts real page reads. Fails open on RPC error; see lib/usage/quota.ts.
+  if (!(await consumeAiQuota(supabase, 'map_page_read')).allowed) {
+    return quotaExceededResponse('map_page_read');
+  }
+
   try {
     const scan = await claimReadingScan(supabase, id, fileName);
     if (!scan) return NextResponse.json(BUSY, { status: 409 });
@@ -131,7 +149,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         fileName,
         fileBuffer: file.buffer,
       };
+      const startedAt = Date.now();
       result = await indexMapPage(ctx, pageNumber);
+      // Watch how long one page read takes; very long reads risk proxy and
+      // serverless timeouts (maxDuration above).
+      console.info(`[maps] Read page ${pageNumber} of ${fileName} in ${Date.now() - startedAt}ms`);
     } catch (err) {
       console.warn(`[maps] Failed to read map page ${pageNumber} of ${fileName}:`, err);
       result = { pageNumber, mapsFound: 0, roomsFound: 0, truncated: false, read: false };

@@ -148,6 +148,25 @@ The full response is accumulated server-side and saved to `sessions.transcript`.
 
 NPC roster entries are not proposed inline during chat. A player or GM explicitly triggers **Extract NPCs** on a session, which parses the transcript (`lib/sessions/extract-npcs.ts`) and surfaces proposals for approval in the NPC roster UI.
 
+## Access and usage limits
+
+RoleVerse is invite-only. Google is the only sign-in method, and every page and `/api` request passes through `lib/supabase/middleware.ts`, which checks the signed-in email against the `ALLOWED_EMAILS` env var (`lib/security/allowlist.ts`). Pages redirect to `/unauthorized`; `/api` routes return 403. In production an unset or empty `ALLOWED_EMAILS` denies everyone (fail closed). Google itself is not a gate: an app that asks only for basic sign-in scopes can be used by any Google account, so the check has to live in the app. Setup and the player add/remove steps are in [PRIVATE_BETA.md](PRIVATE_BETA.md).
+
+Every AI call is billed to the app's single Anthropic key, so each paid endpoint has a per-user, per-UTC-day cap enforced in SQL by `SECURITY DEFINER` functions that take the user from `auth.uid()` and hardcode the cap:
+
+| Action | Cap | Enforced by |
+|---|---|---|
+| Chat messages | 75 | `increment_message_rate_limit()` |
+| Character generate + fill-in | 10 | `consume_ai_quota('character_generate')` |
+| NPC generate | 15 | `consume_ai_quota('npc_generate')` |
+| Oracle consultations | 20 | `consume_ai_quota('oracle_consult')` |
+| Session summaries | 10 | `consume_ai_quota('session_summary')` (over the cap, the session still ends without a summary) |
+| Module + oracle-reference indexing | 5 | `consume_ai_quota('module_ingest')` |
+| Map scans started | 10 | `consume_ai_quota('map_scan_start')` |
+| Map pages read | 60 | `consume_ai_quota('map_page_read')` |
+
+These sit on top of the older per-campaign counters, which still apply. The helpers fail open on a database error, so a hiccup never locks a player out; the Anthropic Console spend limit is the backstop. Display text for the caps lives in `lib/usage/quota.ts` and `lib/sessions/rate-limit.ts`; a unit test checks the quota table against the migration.
+
 ## Fantasy Grounds
 
 RoleVerse has no live sync with Fantasy Grounds, and none is planned — this was previously documented here as complete, which was inaccurate; no FG bridge code exists in this repo. RoleVerse (or a player's own manual tracking) is the source of truth for character/campaign data. Fantasy Grounds support is planned as a one-way export: generating an FG-importable character record from a RoleVerse character sheet, per game system, as part of the character sheet redesign — a player exports once and imports manually in FG, no ongoing connection. RoleVerse itself is meant to be usable standalone for combat and DM actions, with Fantasy Grounds an optional virtual tabletop layered on top rather than a dependency.

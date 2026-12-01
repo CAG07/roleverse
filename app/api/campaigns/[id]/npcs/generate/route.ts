@@ -15,6 +15,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import Anthropic from '@anthropic-ai/sdk';
 
 import { createClient } from '@/lib/supabase/server';
+import { consumeAiQuota, quotaExceededResponse } from '@/lib/usage/quota';
 import type { NpcDisposition } from '@/lib/types/npc';
 import { MAX_PREMADE_GENERATIONS } from '@/lib/character/generate-premade';
 
@@ -109,6 +110,12 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       },
       { status: 429 }
     );
+  }
+
+  // Per-user daily cap (the per-campaign cap above resets with every new
+  // campaign). Fails open on RPC error; see lib/usage/quota.ts.
+  if (!(await consumeAiQuota(supabase, 'npc_generate')).allowed) {
+    return quotaExceededResponse('npc_generate');
   }
 
   let body: { hint?: string };

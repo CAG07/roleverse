@@ -11,6 +11,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { createClient } from '@/lib/supabase/server';
+import { consumeAiQuota, quotaExceededResponse } from '@/lib/usage/quota';
 import {
   runOracleConsult,
   retrieveOracleContext,
@@ -146,6 +147,12 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         },
         { status: 429 }
       );
+    }
+
+    // Per-user daily cap on top of the per-campaign one above (which resets
+    // with every new campaign). Fails open on RPC error; see lib/usage/quota.ts.
+    if (!(await consumeAiQuota(supabase, 'oracle_consult')).allowed) {
+      return quotaExceededResponse('oracle_consult');
     }
 
     const result = await runOracleConsult({ matches, question, oracleState });

@@ -7,6 +7,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { createClient } from '@/lib/supabase/server';
+import { consumeAiQuota, quotaExceededResponse } from '@/lib/usage/quota';
 import { generatePremadeCharacter, MAX_PREMADE_GENERATIONS } from '@/lib/character/generate-premade';
 
 type RouteParams = { params: Promise<{ id: string }> };
@@ -76,6 +77,12 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       },
       { status: 429 }
     );
+  }
+
+  // Per-user daily cap (the per-campaign cap above resets with every new
+  // campaign). Fails open on RPC error; see lib/usage/quota.ts.
+  if (!(await consumeAiQuota(supabase, 'character_generate')).allowed) {
+    return quotaExceededResponse('character_generate');
   }
 
   let body: { hint?: string };
