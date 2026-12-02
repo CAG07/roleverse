@@ -50,6 +50,37 @@ export async function consumeAiQuota(
   return { allowed: data !== null && data !== undefined, limit };
 }
 
+/**
+ * Read-only check: true when the user has already used all of today's
+ * `action` allowance. Spends nothing. Use it to refuse early, before work
+ * that must not be wasted or undone (claiming a scan, an embedding call),
+ * then still call consumeAiQuota right before the paid call; that call is
+ * the real, atomic limit.
+ *
+ * Reads the user's own ai_usage_daily row (RLS allows SELECT of own rows).
+ * "Today" is the UTC date, matching CURRENT_DATE in consume_ai_quota on
+ * Supabase's UTC database. Fails open on error, like consumeAiQuota.
+ */
+export async function isAiQuotaExhausted(
+  supabase: SupabaseClient,
+  userId: string,
+  action: AiQuotaAction
+): Promise<boolean> {
+  const today = new Date().toISOString().slice(0, 10);
+  const { data, error } = await supabase
+    .from('ai_usage_daily')
+    .select('usage_count')
+    .eq('user_id', userId)
+    .eq('day', today)
+    .eq('action', action)
+    .maybeSingle();
+  if (error) {
+    console.warn(`[ai-quota] ${action} usage lookup failed, failing open:`, error);
+    return false;
+  }
+  return ((data?.usage_count as number | undefined) ?? 0) >= AI_DAILY_QUOTAS[action].limit;
+}
+
 export function quotaExceededMessage(action: AiQuotaAction): string {
   const { limit, label } = AI_DAILY_QUOTAS[action];
   return `You've reached today's limit of ${limit} ${label}. It resets at midnight UTC. Thanks for your patience during the beta!`;

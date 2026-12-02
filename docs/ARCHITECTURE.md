@@ -165,7 +165,7 @@ Every AI call is billed to the app's single Anthropic key, so each paid endpoint
 | Map scans started | 10 | `consume_ai_quota('map_scan_start')` |
 | Map pages read | 60 | `consume_ai_quota('map_page_read')` |
 
-These sit on top of the older per-campaign counters, which still apply. The helpers fail open on a database error, so a hiccup never locks a player out; the Anthropic Console spend limit is the backstop. Display text for the caps lives in `lib/usage/quota.ts` and `lib/sessions/rate-limit.ts`; a unit test checks the quota table against the migration.
+These sit on top of the older per-campaign counters, which still apply. A unit is spent only once a request is about to make the paid call: requests refused by the other limit, short sessions that get the placeholder summary, busy map scans and oracle questions with no matching reference all spend nothing. Where a refusal must come before work that can't be undone (claiming a map scan, the oracle's embedding call), `isAiQuotaExhausted` reads the user's row first without spending. The helpers fail open on a database error, so a hiccup never locks a player out; the Anthropic Console spend limit is the backstop. Display text for the caps lives in `lib/usage/quota.ts` and `lib/sessions/rate-limit.ts`; a unit test checks the quota table against the migration.
 
 ## Fantasy Grounds
 

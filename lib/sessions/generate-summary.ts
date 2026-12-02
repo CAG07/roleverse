@@ -37,12 +37,17 @@ function formatTranscript(entries: TranscriptEntry[]): string {
   return `(The earlier part of this session is omitted.)\n\n${start >= 0 ? tail.slice(start + 2) : tail}`;
 }
 
+/** True when a session is long enough for a real (paid) AI summary. Shorter
+ *  sessions get SUMMARY_PLACEHOLDER without an Anthropic call. */
+export function needsAiSummary(transcript: TranscriptEntry[]): boolean {
+  return transcript.filter((e) => e.role === 'player').length >= MIN_PLAYER_MESSAGES;
+}
+
 export async function generateSessionSummary(
   transcript: TranscriptEntry[],
   gameSystemName: string
 ): Promise<string> {
-  const playerMessages = transcript.filter((e) => e.role === 'player');
-  if (playerMessages.length < MIN_PLAYER_MESSAGES) {
+  if (!needsAiSummary(transcript)) {
     return SUMMARY_PLACEHOLDER;
   }
 

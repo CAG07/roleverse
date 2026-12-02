@@ -2,7 +2,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { AI_DAILY_QUOTAS, consumeAiQuota, quotaExceededMessage } from './quota';
+import { AI_DAILY_QUOTAS, consumeAiQuota, isAiQuotaExhausted, quotaExceededMessage } from './quota';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -35,6 +35,49 @@ describe('consumeAiQuota', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { client } = clientReturning({ data: null, error: { message: 'boom' } });
     expect((await consumeAiQuota(client, 'session_summary')).allowed).toBe(true);
+  });
+});
+
+function clientWithRow(result: { data: unknown; error: unknown }) {
+  const query = {
+    select: vi.fn(),
+    eq: vi.fn(),
+    maybeSingle: vi.fn().mockResolvedValue(result),
+  };
+  query.select.mockReturnValue(query);
+  query.eq.mockReturnValue(query);
+  const from = vi.fn().mockReturnValue(query);
+  return { client: { from } as unknown as SupabaseClient, from, query };
+}
+
+describe('isAiQuotaExhausted', () => {
+  it("reads the user's row for today's UTC date and this action", async () => {
+    const { client, from, query } = clientWithRow({ data: null, error: null });
+    await isAiQuotaExhausted(client, 'user-1', 'oracle_consult');
+    expect(from).toHaveBeenCalledWith('ai_usage_daily');
+    expect(query.eq).toHaveBeenCalledWith('user_id', 'user-1');
+    expect(query.eq).toHaveBeenCalledWith('day', new Date().toISOString().slice(0, 10));
+    expect(query.eq).toHaveBeenCalledWith('action', 'oracle_consult');
+  });
+
+  it('is false with no row yet, and below the cap', async () => {
+    expect(await isAiQuotaExhausted(clientWithRow({ data: null, error: null }).client, 'u', 'map_scan_start')).toBe(false);
+    expect(
+      await isAiQuotaExhausted(clientWithRow({ data: { usage_count: 9 }, error: null }).client, 'u', 'map_scan_start')
+    ).toBe(false);
+  });
+
+  it('is true at the cap', async () => {
+    expect(
+      await isAiQuotaExhausted(clientWithRow({ data: { usage_count: 10 }, error: null }).client, 'u', 'map_scan_start')
+    ).toBe(true);
+  });
+
+  it('fails open when the lookup errors', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(
+      await isAiQuotaExhausted(clientWithRow({ data: null, error: { message: 'boom' } }).client, 'u', 'oracle_consult')
+    ).toBe(false);
   });
 });
 
