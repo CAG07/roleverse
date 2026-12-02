@@ -10,6 +10,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { createClient } from '@/lib/supabase/server';
 import { ingestOracleRef, deleteIndexedOracleRefChunks } from '@/lib/oracle/ingest-oracle-ref';
+import { consumeAiQuota, quotaExceededResponse } from '@/lib/usage/quota';
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -67,6 +68,13 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       { error: downloadError?.message ?? 'File not found in storage' },
       { status: 404 }
     );
+  }
+
+  // Per-user daily cap: indexing embeds every chunk of the file. Checked after
+  // the download succeeds so a missing file costs nothing. Fails open on RPC
+  // error; see lib/usage/quota.ts.
+  if (!(await consumeAiQuota(supabase, 'module_ingest')).allowed) {
+    return quotaExceededResponse('module_ingest');
   }
 
   try {

@@ -13,6 +13,7 @@ import { ingestCampaignPdf, deleteIndexedPdfChunks } from '@/lib/rag/ingest-camp
 import { deleteMapScan } from '@/lib/rag/map-scans';
 import { deleteMapImages } from '@/lib/rag/map-images';
 import { authAndCampaign, downloadModuleFile } from '@/lib/campaigns/module-file-access';
+import { consumeAiQuota, quotaExceededResponse } from '@/lib/usage/quota';
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -44,6 +45,13 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
   const file = await downloadModuleFile(supabase, user.id, id, fileName);
   if (file.error !== null) {
     return NextResponse.json({ error: file.error }, { status: 404 });
+  }
+
+  // Per-user daily cap: indexing embeds every chunk of the file. Checked after
+  // the download succeeds so a missing file costs nothing. Fails open on RPC
+  // error; see lib/usage/quota.ts.
+  if (!(await consumeAiQuota(supabase, 'module_ingest')).allowed) {
+    return quotaExceededResponse('module_ingest');
   }
 
   try {
