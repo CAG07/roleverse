@@ -60,7 +60,8 @@ jobs:
       - name: Deploy to Vercel (Production)
         id: deploy
         run: |
-          npm i -g vercel
+          # Exact version: this job holds the Vercel token and Supabase secrets.
+          npm i -g vercel@65.17.0
           DEPLOYMENT_URL=$(vercel deploy --prod --token=${{ secrets.VERCEL_TOKEN }} --yes)
           echo "url=$DEPLOYMENT_URL" >> "$GITHUB_OUTPUT"
         env:
