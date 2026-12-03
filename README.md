@@ -1,6 +1,6 @@
 # <img src="assets/dice-d20-svgrepo-com.svg" width="28" height="28"> RoleVerse - AI-Powered RPG Companion
 
-A private, invite-only tabletop RPG companion that brings **AI-powered DM assistance** to your solo campaigns, with **Fantasy Grounds character export and import**.
+A private, invite-only tabletop RPG companion that brings **AI-powered DM assistance** to your solo campaigns. Use it on its own, or as a companion app alongside **Fantasy Grounds** and your own table.
 
 ## 🖥️ Demo
 
@@ -9,8 +9,8 @@ The three-column session layout with sidebar navigation, AI chat with scene disp
 
 ![RoleVerse Web App Session View](assets/demo/web-app-session.png)
 
-### Fantasy Grounds Characters
-Export a character to a file Fantasy Grounds Unity can import, or bring a Fantasy Grounds character back into RoleVerse. Nothing syncs live: RoleVerse stays the source of truth, and you export or import when you choose.
+### A Companion to Fantasy Grounds
+RoleVerse isn't a virtual tabletop, and it doesn't replace one. If you play in Fantasy Grounds Unity, keep it open next to RoleVerse: export a character to a file Fantasy Grounds can import, or bring a Fantasy Grounds character back into RoleVerse. Nothing syncs live, so you export or import whenever you choose.
 
 <a href="https://www.fantasygrounds.com">
   <img src="https://github.com/user-attachments/assets/3a4b905f-182d-4f56-ae52-af336e83528c" alt="Fantasy Grounds Unity" />
@@ -42,6 +42,12 @@ Export a character to a file Fantasy Grounds Unity can import, or bring a Fantas
 - **Fantasy Grounds**: export characters as Fantasy Grounds files (Dungeon Crawl Classics exports a text sheet to enter by hand); import Fantasy Grounds characters for AD&D 1E/2E, D&D 5E and Pathfinder 2E
 - **Plain text and print**: export or import any character as text, or print it and save it as a PDF
 - **Kanka**: export characters, NPCs and session journals as CSV files for Kanka
+
+### Play Your Way
+
+- **Roll your own dice.** The Game Master asks for the rolls and you report the results, so physical dice, a dice app or your virtual tabletop all work.
+- **Bring your own oracle.** Use the built-in Quick Oracle and My Oracle, or any oracle, tables or solo rules you already like.
+- **Pen and paper welcome.** Keep notes and sheets however you prefer. Journal mode turns the AI off completely, so RoleVerse becomes a campaign journal for your own play.
 
 ### Supported Game Systems
 
