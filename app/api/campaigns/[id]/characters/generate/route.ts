@@ -7,6 +7,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { createClient } from '@/lib/supabase/server';
+import { consumeAiQuota, quotaExceededResponse } from '@/lib/usage/quota';
 import { generatePremadeCharacter, MAX_PREMADE_GENERATIONS } from '@/lib/character/generate-premade';
 
 type RouteParams = { params: Promise<{ id: string }> };
@@ -68,15 +69,23 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     return NextResponse.json({ error }, { status });
   }
 
-  const consumed = await tryConsumeGeneration(supabase, id, currentCount ?? 0);
-  if (!consumed) {
-    return NextResponse.json(
+  // Daily cap first, then the campaign counter: a refusal from either must not
+  // spend the other. currentCount is pre-checked so a campaign at its limit is
+  // refused before any daily allowance is used. (Losing the rare race in
+  // tryConsumeGeneration after the daily check costs one daily unit.) The
+  // daily cap fails open on RPC error; see lib/usage/quota.ts.
+  const campaignLimitResponse = () =>
+    NextResponse.json(
       {
         error: `This campaign has reached its limit of ${MAX_PREMADE_GENERATIONS} AI-generated characters. Create additional characters manually.`,
       },
       { status: 429 }
     );
+  if ((currentCount ?? 0) >= MAX_PREMADE_GENERATIONS) return campaignLimitResponse();
+  if (!(await consumeAiQuota(supabase, 'character_generate')).allowed) {
+    return quotaExceededResponse('character_generate');
   }
+  if (!(await tryConsumeGeneration(supabase, id, currentCount ?? 0))) return campaignLimitResponse();
 
   let body: { hint?: string };
   try {

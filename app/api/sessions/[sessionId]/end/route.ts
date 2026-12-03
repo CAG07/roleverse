@@ -7,8 +7,9 @@
 import { NextRequest, NextResponse, after } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getGameSystem } from '@/lib/game-systems/registry';
-import { generateSessionSummary } from '@/lib/sessions/generate-summary';
+import { generateSessionSummary, needsAiSummary } from '@/lib/sessions/generate-summary';
 import { computePlayTimeSeconds } from '@/lib/sessions/play-time';
+import { consumeAiQuota } from '@/lib/usage/quota';
 import type { TranscriptEntry } from '@/lib/types/session';
 
 export async function POST(
@@ -90,6 +91,15 @@ export async function POST(
         const transcript: TranscriptEntry[] = Array.isArray(ended.transcript)
           ? (ended.transcript as TranscriptEntry[])
           : [];
+
+        // Per-user daily cap on summaries. Over the cap the session stays
+        // ended and simply has no summary; the Game Master falls back to the
+        // transcript, same as when generation fails. Short sessions get the
+        // placeholder with no Anthropic call, so they don't count.
+        if (needsAiSummary(transcript) && !(await consumeAiQuota(supabase, 'session_summary')).allowed) {
+          console.warn(`[session-end] Daily summary limit reached; skipping summary for ${ended.id}`);
+          continue;
+        }
 
         try {
           const summary = await generateSessionSummary(transcript, gameSystemName);

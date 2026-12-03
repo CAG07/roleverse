@@ -11,6 +11,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { createClient } from '@/lib/supabase/server';
+import { consumeAiQuota, isAiQuotaExhausted, quotaExceededResponse } from '@/lib/usage/quota';
 import {
   runOracleConsult,
   retrieveOracleContext,
@@ -55,6 +56,11 @@ async function authAndCampaign(campaignId: string) {
   };
 }
 
+function campaignWindow(currentCount: number, resetAt: string) {
+  const windowExpired = Date.now() - new Date(resetAt).getTime() > RESET_WINDOW_MS;
+  return { windowExpired, effectiveCount: windowExpired ? 0 : currentCount };
+}
+
 /** Soft anti-abuse guard, not a security boundary — fetch-then-conditional-update
  *  is good enough for a single-owner campaign's occasional consultations. Rolling
  *  daily window: resets the counter (and the window) once >24h have elapsed. */
@@ -64,8 +70,7 @@ async function tryConsumeConsult(
   currentCount: number,
   resetAt: string
 ): Promise<boolean> {
-  const windowExpired = Date.now() - new Date(resetAt).getTime() > RESET_WINDOW_MS;
-  const effectiveCount = windowExpired ? 0 : currentCount;
+  const { windowExpired, effectiveCount } = campaignWindow(currentCount, resetAt);
   if (effectiveCount >= MAX_ORACLE_CONSULTS_PER_DAY) return false;
 
   const { data } = await supabase
@@ -128,8 +133,28 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     }
   };
 
+  const count = currentCount ?? 0;
+  const windowStart = resetAt ?? new Date().toISOString();
+  const campaignLimitResponse = () =>
+    NextResponse.json(
+      {
+        error: `This campaign has reached its limit of ${MAX_ORACLE_CONSULTS_PER_DAY} oracle consultations for today. Try again later, or use Quick Oracle instead.`,
+      },
+      { status: 429 }
+    );
+
   try {
-    // Retrieval happens BEFORE the rate limit is consumed — a knowably-empty
+    // Refuse up front, spending nothing, when either limit is already used
+    // up: retrieval below makes a paid embedding call (Voyage), which the
+    // Anthropic spend limit doesn't cover.
+    if (campaignWindow(count, windowStart).effectiveCount >= MAX_ORACLE_CONSULTS_PER_DAY) {
+      return campaignLimitResponse();
+    }
+    if (await isAiQuotaExhausted(supabase, user.id, 'oracle_consult')) {
+      return quotaExceededResponse('oracle_consult');
+    }
+
+    // Retrieval happens BEFORE the limits are consumed — a knowably-empty
     // consultation (nothing indexed, or nothing relevant to this question)
     // costs no quota and no Anthropic API call.
     const matches = await retrieveOracleContext(id, question);
@@ -138,14 +163,14 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ answer: NO_REFERENCE_MESSAGE, groundedChunks: 0, usedRolls: [] });
     }
 
-    const consumed = await tryConsumeConsult(supabase, id, currentCount ?? 0, resetAt ?? new Date().toISOString());
-    if (!consumed) {
-      return NextResponse.json(
-        {
-          error: `This campaign has reached its limit of ${MAX_ORACLE_CONSULTS_PER_DAY} oracle consultations for today. Try again later, or use Quick Oracle instead.`,
-        },
-        { status: 429 }
-      );
+    // Daily cap first, then the campaign window, so a refusal from either
+    // doesn't spend the other. (Losing the rare race in tryConsumeConsult
+    // costs one daily unit.) Fails open on RPC error; see lib/usage/quota.ts.
+    if (!(await consumeAiQuota(supabase, 'oracle_consult')).allowed) {
+      return quotaExceededResponse('oracle_consult');
+    }
+    if (!(await tryConsumeConsult(supabase, id, count, windowStart))) {
+      return campaignLimitResponse();
     }
 
     const result = await runOracleConsult({ matches, question, oracleState });

@@ -4,6 +4,8 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 
+import { isEmailAllowed } from '@/lib/security/allowlist';
+
 export async function updateSession(request: NextRequest) {
   // Skip middleware entirely for health check
   if (request.nextUrl.pathname === '/api/health') {
@@ -53,23 +55,21 @@ export async function updateSession(request: NextRequest) {
     return NextResponse.redirect(url);
   }
 
-  // Email allowlist check
-  if (user) {
-    const allowedEmailsEnv = process.env.ALLOWED_EMAILS;
-    if (allowedEmailsEnv && allowedEmailsEnv.trim() !== '') {
-      const allowedEmails = allowedEmailsEnv
-        .split(',')
-        .map((e) => e.trim().toLowerCase());
-      const userEmail = (user.email ?? '').toLowerCase();
-      if (!allowedEmails.includes(userEmail)) {
-        if (!isPublicRoute) {
-          const url = request.nextUrl.clone();
-          url.pathname = '/unauthorized';
-          return NextResponse.redirect(url);
-        }
-        return supabaseResponse;
-      }
+  // Email allowlist check. Fails closed in production when ALLOWED_EMAILS is
+  // unset; see lib/security/allowlist.ts.
+  if (user && !isEmailAllowed(user.email)) {
+    if (request.nextUrl.pathname.startsWith('/api/')) {
+      return NextResponse.json(
+        { error: 'RoleVerse is invite-only, and this account is not on the invite list.' },
+        { status: 403 }
+      );
     }
+    if (!isPublicRoute) {
+      const url = request.nextUrl.clone();
+      url.pathname = '/unauthorized';
+      return NextResponse.redirect(url);
+    }
+    return supabaseResponse;
   }
 
   // Terms of Service acceptance gate — authenticated + allowlisted users who
