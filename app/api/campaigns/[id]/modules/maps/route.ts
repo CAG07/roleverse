@@ -22,6 +22,7 @@ import {
   recordPageResult,
 } from '@/lib/rag/map-scans';
 import { authAndCampaign, downloadModuleFile } from '@/lib/campaigns/module-file-access';
+import { consumeAiQuota, isAiQuotaExhausted, quotaExceededMessage, quotaExceededResponse } from '@/lib/usage/quota';
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -72,6 +73,16 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
   if (fileName instanceof NextResponse) return fileName;
 
   const { supabase, user } = access;
+
+  // Per-user daily cap: finding map pages sends a thumbnail of every page to
+  // a vision model. Claiming restarts the scan and clears its saved progress,
+  // so a user already at the cap is refused here, before the claim, without
+  // spending anything. The unit itself is consumed only after the claim and
+  // the download succeed (below). Fails open on error; see lib/usage/quota.ts.
+  if (await isAiQuotaExhausted(supabase, user.id, 'map_scan_start')) {
+    return quotaExceededResponse('map_scan_start');
+  }
+
   try {
     if (!(await claimNewScan(supabase, id, user.id, fileName))) {
       return NextResponse.json(BUSY, { status: 409 });
@@ -83,6 +94,12 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
   try {
     const file = await downloadModuleFile(supabase, user.id, id, fileName);
     if (file.error !== null) throw new Error(file.error);
+    // Only refused here if another request used the last unit since the
+    // check above; the scan is released as failed with the limit message.
+    if (!(await consumeAiQuota(supabase, 'map_scan_start')).allowed) {
+      await finishFindingPages(supabase, id, fileName, { error: quotaExceededMessage('map_scan_start') }).catch(() => {});
+      return quotaExceededResponse('map_scan_start');
+    }
     const mapPages = await findMapPages({
       supabase,
       campaignId: id,
@@ -108,6 +125,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
   if (fileName instanceof NextResponse) return fileName;
 
   const { supabase, user } = access;
+
   try {
     const scan = await claimReadingScan(supabase, id, fileName);
     if (!scan) return NextResponse.json(BUSY, { status: 409 });
@@ -115,6 +133,16 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     const pageNumber = nextUnreadPage(scan);
     if (pageNumber === null) {
       return NextResponse.json({ scan: await recordPageResult(supabase, id, scan, null) });
+    }
+
+    // Per-user daily cap: each POST reads one map page with one vision call.
+    // Consumed only once this request holds the claim and has a page to read,
+    // so a busy (409) or finished scan spends nothing. When refused, the
+    // claim is released with no result recorded, leaving the scan's progress
+    // as it was. Fails open on RPC error; see lib/usage/quota.ts.
+    if (!(await consumeAiQuota(supabase, 'map_page_read')).allowed) {
+      await recordPageResult(supabase, id, scan, null);
+      return quotaExceededResponse('map_page_read');
     }
 
     // A page that throws (download, embedding, or save failure) is recorded as
@@ -131,7 +159,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         fileName,
         fileBuffer: file.buffer,
       };
+      const startedAt = Date.now();
       result = await indexMapPage(ctx, pageNumber);
+      // Watch how long one page read takes; very long reads risk proxy and
+      // serverless timeouts (maxDuration above).
+      console.info(`[maps] Read page ${pageNumber} of ${fileName} in ${Date.now() - startedAt}ms`);
     } catch (err) {
       console.warn(`[maps] Failed to read map page ${pageNumber} of ${fileName}:`, err);
       result = { pageNumber, mapsFound: 0, roomsFound: 0, truncated: false, read: false };

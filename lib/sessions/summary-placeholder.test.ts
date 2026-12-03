@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { generateSessionSummary } from './generate-summary';
+import { generateSessionSummary, needsAiSummary } from './generate-summary';
 import {
   EXCLUDE_PLACEHOLDER_SUMMARY_FILTER,
   SUMMARY_PLACEHOLDER,
@@ -18,6 +18,22 @@ describe('summary placeholder', () => {
     );
     expect(summary).toBe(SUMMARY_PLACEHOLDER);
     expect(isPlaceholderSummary(summary)).toBe(true);
+  });
+
+  it('needsAiSummary is false below two player messages (no paid call, no quota)', () => {
+    expect(needsAiSummary([])).toBe(false);
+    expect(
+      needsAiSummary([
+        { role: 'player', content: 'Hello' },
+        { role: 'agent', agentType: 'game_master', content: 'Welcome.' },
+      ])
+    ).toBe(false);
+    expect(
+      needsAiSummary([
+        { role: 'player', content: 'Hello' },
+        { role: 'player', content: 'I open the door.' },
+      ])
+    ).toBe(true);
   });
 
   it('does not match a real recap or a missing summary', () => {
