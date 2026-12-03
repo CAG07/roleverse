@@ -101,7 +101,7 @@ Numbers were set against the **Free plan's 1GB total, project-wide** storage cei
 **Known gaps, not yet built:**
 - Deleting a campaign does not cascade-delete its Storage files — Postgres row deletes don't automatically remove Storage objects, so orphaned files accumulate today. A natural fit for the Tier 2.1 rate-limiting work on the roadmap when prioritized, not blocking for current usage.
 
-**Storage cost, Free vs. Pro** (verified directly against Supabase's pricing page — an earlier $0.125/GB figure from a secondary source was wrong):
+**Storage cost, Free vs. Pro** (from Supabase's pricing page):
 - **Free (current plan): 1GB file storage, hard cap, project-wide** — not per-campaign, not per-bucket. No paid overage on Free; Supabase emails a warning approaching the limit, then blocks new uploads once hit (not silent billing). This is the actual near-term constraint, well ahead of any per-campaign cap above.
 - **Pro: $25/month, 100GB file storage included, $0.0213/GB/month overage.**
 
@@ -169,7 +169,7 @@ These sit on top of the older per-campaign counters, which still apply. A unit i
 
 ## Fantasy Grounds
 
-RoleVerse has no live sync with Fantasy Grounds, and none is planned — this was previously documented here as complete, which was inaccurate; no FG bridge code exists in this repo. RoleVerse (or a player's own manual tracking) is the source of truth for character/campaign data. Fantasy Grounds support is a one-way export and import instead: a player exports a character as an FG-importable record (Dungeon Crawl Classics exports a text sheet instead), or imports an FG character back for review, with no ongoing connection. RoleVerse itself is meant to be usable standalone for combat and DM actions, with Fantasy Grounds an optional virtual tabletop layered on top rather than a dependency.
+RoleVerse is a companion to Fantasy Grounds, not a live connection to it. RoleVerse (or a player's own manual tracking) is the source of truth for character and campaign data. A player can export a character as an FG-importable record (Dungeon Crawl Classics exports a text sheet instead), or import an FG character back for review. RoleVerse works on its own for combat and DM actions, with Fantasy Grounds an optional virtual tabletop alongside it rather than a dependency.
 
 ## Deferred / planned (not yet built)
 
