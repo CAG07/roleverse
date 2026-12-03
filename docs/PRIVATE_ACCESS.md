@@ -24,7 +24,7 @@ Every AI call is billed to the deployment's own API keys, so RoleVerse lets in o
 ## Removing a player
 
 1. Remove their email from `ALLOWED_EMAILS` and redeploy. The app turns them away on their next request.
-2. Delete their user in Supabase (**Authentication → Users**). The hook only stops new accounts, so an existing account still works with Supabase directly until it's deleted. Deleting it also deletes their data.
+2. Delete their user in Supabase (**Authentication → Users**), which also deletes their data.
 
 ## Checking it works
 
