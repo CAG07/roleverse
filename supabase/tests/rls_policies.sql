@@ -4,7 +4,7 @@
 
 BEGIN;
 
-SELECT plan(33);
+SELECT plan(34);
 
 -- ============================================================================
 -- 1. Verify RLS is enabled on every table in the public schema
@@ -330,6 +330,21 @@ SELECT ok(
     WHERE schemaname = 'public' AND tablename = 'campaign_videos' AND cmd = 'DELETE'
   ),
   'campaign_videos has a DELETE policy'
+);
+
+-- ============================================================================
+-- 4b2. campaign_embeddings INSERT — the campaign must belong to the player, so
+-- nobody can add content another player's agents would read.
+-- ============================================================================
+
+SELECT ok(
+  (
+    SELECT with_check::text LIKE '%campaigns%'
+       AND with_check::text LIKE '%owner_id%'
+    FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'campaign_embeddings' AND cmd = 'INSERT'
+  ),
+  'campaign_embeddings INSERT policy checks campaign ownership'
 );
 
 -- ============================================================================
