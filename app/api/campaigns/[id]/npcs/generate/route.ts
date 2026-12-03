@@ -18,6 +18,7 @@ import { createClient } from '@/lib/supabase/server';
 import { consumeAiQuota, quotaExceededResponse } from '@/lib/usage/quota';
 import type { NpcDisposition } from '@/lib/types/npc';
 import { MAX_PREMADE_GENERATIONS } from '@/lib/character/generate-premade';
+import { clientErrorMessage } from '@/lib/security/client-error';
 
 type RouteParams = { params: Promise<{ id: string }> };
 type Supabase = Awaited<ReturnType<typeof createClient>>;
@@ -177,7 +178,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     return NextResponse.json({ npc });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'NPC generation failed' },
+      { error: clientErrorMessage(err, 'NPC generation failed', 'npc-generate') },
       { status: 502 }
     );
   }

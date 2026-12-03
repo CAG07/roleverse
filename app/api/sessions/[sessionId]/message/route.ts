@@ -16,6 +16,7 @@ import { formatSSE } from '@/lib/sse';
 import { createClient } from '@/lib/supabase/server';
 import { MESSAGE_DAILY_LIMIT } from '@/lib/sessions/rate-limit';
 import { buildTranscriptEntries } from '@/lib/sessions/build-transcript-entry';
+import { clientErrorMessage } from '@/lib/security/client-error';
 
 // Register MCP tools on module load (runs once per cold start)
 registerRollDiceTool();
@@ -223,8 +224,7 @@ export async function POST(
 
         emit('done', {});
       } catch (err) {
-        const errMsg = err instanceof Error ? err.message : 'Internal server error';
-        console.error('[agent stream] failed:', err);
+        const errMsg = clientErrorMessage(err, 'The response was interrupted. Please try again.', 'agent stream');
 
         if (fullContent) {
           const now = new Date().toISOString();

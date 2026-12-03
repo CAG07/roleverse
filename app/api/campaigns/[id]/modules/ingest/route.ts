@@ -14,6 +14,7 @@ import { deleteMapScan } from '@/lib/rag/map-scans';
 import { deleteMapImages } from '@/lib/rag/map-images';
 import { authAndCampaign, downloadModuleFile } from '@/lib/campaigns/module-file-access';
 import { consumeAiQuota, quotaExceededResponse } from '@/lib/usage/quota';
+import { clientErrorMessage } from '@/lib/security/client-error';
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -65,7 +66,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     });
     return NextResponse.json(result);
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Failed to index file';
+    const message = clientErrorMessage(err, 'Failed to index file', 'module-ingest');
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }
@@ -87,7 +88,7 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
     await deleteMapImages(supabase, user.id, id, fileName);
     return NextResponse.json({ ok: true });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Failed to delete indexed chunks';
+    const message = clientErrorMessage(err, 'Failed to delete indexed chunks', 'module-ingest');
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

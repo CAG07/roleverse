@@ -9,6 +9,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { consumeAiQuota, quotaExceededResponse } from '@/lib/usage/quota';
 import { generatePremadeCharacter, MAX_PREMADE_GENERATIONS } from '@/lib/character/generate-premade';
+import { clientErrorMessage } from '@/lib/security/client-error';
 
 type RouteParams = { params: Promise<{ id: string }> };
 type Supabase = Awaited<ReturnType<typeof createClient>>;
@@ -99,7 +100,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     return NextResponse.json({ character });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Character generation failed' },
+      { error: clientErrorMessage(err, 'Character generation failed', 'character-generate') },
       { status: 502 }
     );
   }
