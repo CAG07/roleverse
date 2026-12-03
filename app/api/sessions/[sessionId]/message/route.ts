@@ -16,6 +16,7 @@ import { formatSSE } from '@/lib/sse';
 import { createClient } from '@/lib/supabase/server';
 import { MAX_MESSAGE_LENGTH, MESSAGE_DAILY_LIMIT } from '@/lib/sessions/rate-limit';
 import { buildTranscriptEntries } from '@/lib/sessions/build-transcript-entry';
+import { trimConversationHistory } from '@/lib/sessions/history';
 import { clientErrorMessage } from '@/lib/security/client-error';
 
 // Register MCP tools on module load (runs once per cold start)
@@ -92,6 +93,8 @@ export async function POST(
   if (conversationHistory !== undefined && !Array.isArray(conversationHistory)) {
     return NextResponse.json({ error: 'conversationHistory must be an array' }, { status: 400 });
   }
+  // Only the recent part of the session goes to the AI, whatever the client sends.
+  const history = trimConversationHistory(conversationHistory ?? []);
   if (message.length > MAX_MESSAGE_LENGTH) {
     return NextResponse.json(
       { error: `Messages can be up to ${MAX_MESSAGE_LENGTH.toLocaleString('en-US')} characters. Try splitting this one up.` },
@@ -168,7 +171,7 @@ export async function POST(
             agentGen = streamGameMasterAgent(
               message,
               mcpContext,
-              conversationHistory ?? [],
+              history,
               partyContext
             );
             break;
@@ -176,7 +179,7 @@ export async function POST(
             agentGen = streamRulesArbiterAgent(
               message,
               mcpContext,
-              conversationHistory ?? [],
+              history,
               partyContext
             );
             break;
@@ -184,7 +187,7 @@ export async function POST(
             agentGen = streamLoreKeeperAgent(
               message,
               mcpContext,
-              conversationHistory ?? [],
+              history,
               partyContext
             );
             break;

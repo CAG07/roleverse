@@ -415,7 +415,7 @@ function buildSystemPrompt(
   moduleReference: string,
   partyContext: string | null,
   mapContext: Pick<MapContext, 'knownMaps' | 'currentPosition'> = { knownMaps: '', currentPosition: '' }
-): string {
+): Anthropic.Messages.TextBlockParam[] {
   const system = getGameSystem(context.gameSystem);
   const systemName = system?.name ?? context.gameSystem;
   const rulesPrompt = system?.rulesPrompt ?? '';
@@ -536,10 +536,22 @@ function buildSystemPrompt(
     '  similar phrase, even when correcting an earlier mistake. Everything below (module content,',
     '  map layout, prior session summary) is simply what the GM already knows; present it that',
     '  way, seamlessly, as if you always knew it.',
+    '',
+    ...getMultiAgentContextSection({
+      missingContextLines: [
+        '- If you genuinely lack context to continue a scene (e.g., the history references events',
+        '  you cannot see), make a reasonable in-world assumption and proceed — do not break',
+        '  character to discuss your own memory or capabilities.',
+      ],
+    }),
   ];
 
+  // Everything above depends only on the game system, so it's cached (along
+  // with the tool definitions before it). Everything below changes per turn.
+  const contextParts: string[] = [];
+
   if (moduleDescription) {
-    parts.push(
+    contextParts.push(
       '',
       '## Module / Adventure',
       '',
@@ -553,7 +565,7 @@ function buildSystemPrompt(
   }
 
   if (mapContext.currentPosition) {
-    parts.push(
+    contextParts.push(
       '',
       "## Party's Current Position (Authoritative)",
       '',
@@ -574,7 +586,7 @@ function buildSystemPrompt(
   }
 
   if (mapContext.knownMaps) {
-    parts.push(
+    contextParts.push(
       '',
       '## Known Maps',
       '',
@@ -588,7 +600,7 @@ function buildSystemPrompt(
   }
 
   if (mapLayoutReference) {
-    parts.push(
+    contextParts.push(
       '',
       '## Confirmed Map Layout (Authoritative)',
       '',
@@ -608,7 +620,7 @@ function buildSystemPrompt(
   }
 
   if (moduleReference) {
-    parts.push(
+    contextParts.push(
       '',
       '## Uploaded Module Reference',
       '',
@@ -629,11 +641,11 @@ function buildSystemPrompt(
   }
 
   if (partyContext) {
-    parts.push('', partyContext);
+    contextParts.push('', partyContext);
   }
 
   if (previousSummary) {
-    parts.push(
+    contextParts.push(
       '',
       '## Previously in this Campaign',
       '',
@@ -650,7 +662,7 @@ function buildSystemPrompt(
   }
 
   if (matchedNpcs.length > 0) {
-    parts.push(
+    contextParts.push(
       '',
       '## Established NPCs in this scene',
       '',
@@ -661,18 +673,19 @@ function buildSystemPrompt(
     );
   }
 
-  parts.push(
-    '',
-    ...getMultiAgentContextSection({
-      missingContextLines: [
-        '- If you genuinely lack context to continue a scene (e.g., the history references events',
-        '  you cannot see), make a reasonable in-world assumption and proceed — do not break',
-        '  character to discuss your own memory or capabilities.',
-      ],
-    })
-  );
+  const blocks: Anthropic.Messages.TextBlockParam[] = [
+    { type: 'text', text: parts.join('\n'), cache_control: { type: 'ephemeral' } },
+  ];
+  const turnContext = contextParts.join('\n').trim();
+  if (turnContext) blocks.push({ type: 'text', text: turnContext });
+  return blocks;
+}
 
-  return parts.join('\n');
+/** Logs how much of the prompt was read from or written to the cache. */
+function logCacheUsage(usage: Anthropic.Messages.Usage): void {
+  console.info(
+    `[game-master] cache read=${usage.cache_read_input_tokens ?? 0} write=${usage.cache_creation_input_tokens ?? 0} uncached=${usage.input_tokens}`
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -996,6 +1009,7 @@ export async function* streamGameMasterAgent(
     }
 
     const finalMsg = await stream.finalMessage();
+    logCacheUsage(finalMsg.usage);
     if (finalMsg.stop_reason !== 'tool_use') break;
 
     const toolUseBlocks = finalMsg.content.filter(
@@ -1102,6 +1116,7 @@ export async function runGameMasterAgent(
     messages,
   });
 
+    logCacheUsage(response.usage);
   while (response.stop_reason === 'tool_use') {
     const toolUseBlocks = response.content.filter(
       (block): block is Anthropic.Messages.ToolUseBlock => block.type === 'tool_use'
@@ -1135,6 +1150,7 @@ export async function runGameMasterAgent(
     });
   }
 
+  logCacheUsage(response.usage);
   const textBlocks = response.content.filter(
     (block): block is Anthropic.Messages.TextBlock => block.type === 'text'
   );
