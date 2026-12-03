@@ -59,7 +59,7 @@ export async function POST(
   } else if (newRateCount === null) {
     return NextResponse.json(
       {
-        error: `You've reached today's message limit (${MESSAGE_DAILY_LIMIT}). It resets at midnight UTC — thanks for your patience during the beta!`,
+        error: `You've reached today's message limit (${MESSAGE_DAILY_LIMIT}). It resets at midnight UTC.`,
       },
       { status: 429 }
     );

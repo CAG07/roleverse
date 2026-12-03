@@ -84,7 +84,7 @@ describe('isAiQuotaExhausted', () => {
 describe('quotaExceededMessage', () => {
   it('states the limit and the reset time in full', () => {
     expect(quotaExceededMessage('character_generate')).toBe(
-      "You've reached today's limit of 10 character generations. It resets at midnight UTC. Thanks for your patience during the beta!"
+      "You've reached today's limit of 10 character generations. It resets at midnight UTC."
     );
   });
 });

@@ -83,7 +83,7 @@ export async function isAiQuotaExhausted(
 
 export function quotaExceededMessage(action: AiQuotaAction): string {
   const { limit, label } = AI_DAILY_QUOTAS[action];
-  return `You've reached today's limit of ${limit} ${label}. It resets at midnight UTC. Thanks for your patience during the beta!`;
+  return `You've reached today's limit of ${limit} ${label}. It resets at midnight UTC.`;
 }
 
 export function quotaExceededResponse(action: AiQuotaAction): NextResponse {

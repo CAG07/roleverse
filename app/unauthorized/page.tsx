@@ -24,7 +24,7 @@ export default function UnauthorizedPage() {
 
         <h1 className={styles.errorTitle}>Access Restricted</h1>
         <p className={styles.errorBody}>
-          This application is currently in private beta. Contact the administrator for access.
+          RoleVerse is a private application. Contact the administrator for access.
         </p>
 
         <button onClick={handleSignOut} className={styles.btnAction} type="button">
