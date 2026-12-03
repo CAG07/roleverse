@@ -85,7 +85,7 @@ async function indexSessionLog(
     .delete()
     .eq('campaign_id', campaign.id)
     .eq('source_type', SESSION_LOG_SOURCE)
-    .eq('metadata->>sessionId', session.id);
+    .eq('session_id', session.id);
   if (deleteError) throw new Error(`Could not clear old excerpts: ${deleteError.message}`);
 
   for (let i = 0; i < excerpts.length; i += INSERT_BATCH_SIZE) {
@@ -93,6 +93,9 @@ async function indexSessionLog(
     const embeddings = await embedBatch(batch);
     const rows = batch.map((content, j) => ({
       campaign_id: campaign.id,
+      // Ties the excerpt to its session: deleting the session deletes it, and
+      // an insert after the session was deleted fails instead of orphaning.
+      session_id: session.id,
       user_id: campaign.ownerId,
       game_system: campaign.gameSystem,
       content,
