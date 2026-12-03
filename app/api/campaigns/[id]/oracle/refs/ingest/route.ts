@@ -11,6 +11,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { ingestOracleRef, deleteIndexedOracleRefChunks } from '@/lib/oracle/ingest-oracle-ref';
 import { consumeAiQuota, quotaExceededResponse } from '@/lib/usage/quota';
+import { clientErrorMessage } from '@/lib/security/client-error';
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -89,7 +90,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     });
     return NextResponse.json(result);
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Failed to index file';
+    const message = clientErrorMessage(err, 'Failed to index file', 'oracle-ref-ingest');
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }
@@ -117,7 +118,7 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
     await deleteIndexedOracleRefChunks(supabase, id, fileName);
     return NextResponse.json({ ok: true });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Failed to delete indexed chunks';
+    const message = clientErrorMessage(err, 'Failed to delete indexed chunks', 'oracle-ref-ingest');
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

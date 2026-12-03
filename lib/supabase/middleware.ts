@@ -7,8 +7,13 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { isEmailAllowed } from '@/lib/security/allowlist';
 
 export async function updateSession(request: NextRequest) {
-  // Skip middleware entirely for health check
-  if (request.nextUrl.pathname === '/api/health') {
+  // Skip middleware entirely for the health check, and for Supabase's
+  // Before User Created hook, which Supabase calls server to server with no
+  // session. That route checks its own signature and the invite list.
+  if (
+    request.nextUrl.pathname === '/api/health' ||
+    request.nextUrl.pathname === '/api/auth/before-user-created'
+  ) {
     return NextResponse.next();
   }
 

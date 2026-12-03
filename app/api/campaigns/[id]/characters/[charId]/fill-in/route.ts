@@ -14,6 +14,7 @@ import {
   MAX_PREMADE_GENERATIONS,
   type ExistingCharacterState,
 } from '@/lib/character/generate-premade';
+import { clientErrorMessage } from '@/lib/security/client-error';
 
 type RouteParams = { params: Promise<{ id: string; charId: string }> };
 type Supabase = Awaited<ReturnType<typeof createClient>>;
@@ -110,7 +111,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     return NextResponse.json({ character });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Character completion failed' },
+      { error: clientErrorMessage(err, 'Character completion failed', 'character-fill-in') },
       { status: 502 }
     );
   }

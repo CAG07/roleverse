@@ -20,6 +20,7 @@
 
 import Anthropic from '@anthropic-ai/sdk';
 import type { MapPageImages, PageImage } from './pdf-pages';
+import { UserFacingError } from '@/lib/security/client-error';
 
 function getRequiredEnv(name: string): string {
   const value = process.env[name];
@@ -203,7 +204,7 @@ export async function classifyMapPages(thumbnails: PageImage[]): Promise<number[
       const first = batch[0].pageNumber;
       const last = batch[batch.length - 1].pageNumber;
       console.warn(`[map-vision] Failed to classify pages ${first}-${last}:`, lastError);
-      throw new Error(`Could not check pages ${first} to ${last} for maps. Try Re-scan maps.`);
+      throw new UserFacingError(`Could not check pages ${first} to ${last} for maps. Try Re-scan maps.`);
     }
   }
 

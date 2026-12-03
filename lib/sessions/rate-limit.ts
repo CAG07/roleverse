@@ -10,3 +10,10 @@
 // changing the cap means updating both this constant AND that migration's
 // literal by hand, in a new migration.
 export const MESSAGE_DAILY_LIMIT = 75;
+
+/**
+ * Longest chat message the server accepts. Each message is billed by size, so
+ * the message route refuses longer ones before any AI call; the chat box uses
+ * the same limit.
+ */
+export const MAX_MESSAGE_LENGTH = 10_000;

@@ -23,6 +23,7 @@ import {
 } from '@/lib/rag/map-scans';
 import { authAndCampaign, downloadModuleFile } from '@/lib/campaigns/module-file-access';
 import { consumeAiQuota, isAiQuotaExhausted, quotaExceededMessage, quotaExceededResponse } from '@/lib/usage/quota';
+import { clientErrorMessage } from '@/lib/security/client-error';
 
 type RouteParams = { params: Promise<{ id: string }> };
 
@@ -50,7 +51,7 @@ async function readPdfFileName(request: NextRequest): Promise<string | NextRespo
 }
 
 function errorMessage(err: unknown, fallback: string): string {
-  return err instanceof Error ? err.message : fallback;
+  return clientErrorMessage(err, fallback, 'maps');
 }
 
 export async function GET(_request: NextRequest, { params }: RouteParams) {

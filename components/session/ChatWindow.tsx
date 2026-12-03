@@ -18,6 +18,7 @@ import type { FlaggedNpc } from '@/lib/types/npc';
 import { updateCharacterHp } from '@/lib/characters/character-updates';
 import { useHpUpdate } from '@/lib/characters/hp-update-context';
 import { transcriptToMessages } from '@/lib/sessions/transcript-to-messages';
+import { MAX_MESSAGE_LENGTH } from '@/lib/sessions/rate-limit';
 
 /** Kept in sync with ChatWindow.module.css's `.inputTextarea` max-height (~2in cap). */
 const MAX_TEXTAREA_HEIGHT_PX = 192;
@@ -701,6 +702,7 @@ export default function ChatWindow({
           onChange={(e: ChangeEvent<HTMLTextAreaElement>) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder="What do you do..."
+          maxLength={MAX_MESSAGE_LENGTH}
           rows={1}
           disabled={isLoading}
         />

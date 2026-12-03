@@ -16,6 +16,7 @@ import pdfParse from 'pdf-parse-fork';
 import { chunkText } from '@/lib/rag/chunk';
 import { embedBatch } from '@/lib/rag/embed';
 import type { ChunkMetadata } from '@/lib/rag/types';
+import { UserFacingError } from '@/lib/security/client-error';
 
 const UPSERT_BATCH_SIZE = 50;
 
@@ -53,7 +54,7 @@ export async function ingestOracleRef(options: IngestOracleRefOptions): Promise<
     text = fileBuffer.toString('utf-8').trim();
   }
   if (!text) {
-    throw new Error(
+    throw new UserFacingError(
       'No extractable text found in this file (a PDF may be a scanned image without OCR).'
     );
   }

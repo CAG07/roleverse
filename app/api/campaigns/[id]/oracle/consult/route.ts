@@ -18,6 +18,7 @@ import {
   MAX_ORACLE_CONSULTS_PER_DAY,
   NO_REFERENCE_MESSAGE,
 } from '@/lib/oracle/consult-oracle';
+import { clientErrorMessage } from '@/lib/security/client-error';
 
 type RouteParams = { params: Promise<{ id: string }> };
 type Supabase = Awaited<ReturnType<typeof createClient>>;
@@ -179,7 +180,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     return NextResponse.json(result);
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Oracle consultation failed' },
+      { error: clientErrorMessage(err, 'Oracle consultation failed', 'oracle-consult') },
       { status: 502 }
     );
   }

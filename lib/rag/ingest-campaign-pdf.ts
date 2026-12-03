@@ -25,6 +25,7 @@ import { embedBatch } from './embed';
 import { extractYoutubeVideoId } from '@/lib/scenes/youtube';
 import { listCampaignSceneFilenames, extractImageRef } from '@/lib/scenes/image-ref';
 import type { ChunkMetadata } from './types';
+import { UserFacingError } from '@/lib/security/client-error';
 
 const UPSERT_BATCH_SIZE = 50;
 
@@ -73,7 +74,7 @@ export async function ingestCampaignPdf(
   }
   const text = pageTexts.join('\n\n').trim();
   if (!text) {
-    throw new Error(
+    throw new UserFacingError(
       'No extractable text found in this file (a PDF may be a scanned image without OCR).'
     );
   }
