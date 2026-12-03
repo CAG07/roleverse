@@ -83,7 +83,7 @@ Every AI call is billed to the deployment's own API keys, so each deployment let
 RoleVerse is meant to be run as your own copy, with your own accounts and API keys.
 
 1. **Fork or clone** this repository.
-2. **Create a Supabase project.** Turn on the Google sign-in provider, then apply the migrations in `supabase/migrations` (for example, `supabase db push` after `supabase link`).
+2. **Create a Supabase project** and apply the migrations in `supabase/migrations`.
 3. **Get API keys** from Anthropic (Claude) and Voyage AI (embeddings).
 4. **Deploy to Vercel** with these environment variables:
    - `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`
