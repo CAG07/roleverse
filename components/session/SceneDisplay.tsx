@@ -95,13 +95,13 @@ export default function SceneDisplay({
             // eslint-disable-next-line @next/next/no-img-element
             <img src={media.url} alt={media.caption ?? 'Scene image'} className={styles.sceneImg} />
           ) : null}
-          <span className={styles.sourceLabel}>
-            {media.source === 'ai_generated'
-              ? 'AI Generated'
-              : media.source === 'module_reference'
-                ? 'From Module'
-                : 'Campaign Asset'}
-          </span>
+          {/* A player's own uploaded image needs no label; only scenes the
+              app picked for them say where they came from. */}
+          {media.source !== 'campaign_asset' && (
+            <span className={styles.sourceLabel}>
+              {media.source === 'ai_generated' ? 'AI Generated' : 'From Module'}
+            </span>
+          )}
           <div className={styles.controls}>
             {onAttach && campaignId && (
               <button

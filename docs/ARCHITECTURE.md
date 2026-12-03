@@ -101,7 +101,7 @@ Numbers were set against the **Free plan's 1GB total, project-wide** storage cei
 **Known gaps, not yet built:**
 - Deleting a campaign does not cascade-delete its Storage files — Postgres row deletes don't automatically remove Storage objects, so orphaned files accumulate today. A natural fit for the Tier 2.1 rate-limiting work on the roadmap when prioritized, not blocking for current usage.
 
-**Storage cost, Free vs. Pro** (verified directly against Supabase's pricing page — an earlier $0.125/GB figure from a secondary source was wrong):
+**Storage cost, Free vs. Pro** (from Supabase's pricing page):
 - **Free (current plan): 1GB file storage, hard cap, project-wide** — not per-campaign, not per-bucket. No paid overage on Free; Supabase emails a warning approaching the limit, then blocks new uploads once hit (not silent billing). This is the actual near-term constraint, well ahead of any per-campaign cap above.
 - **Pro: $25/month, 100GB file storage included, $0.0213/GB/month overage.**
 
@@ -150,7 +150,7 @@ NPC roster entries are not proposed inline during chat. A player or GM explicitl
 
 ## Access and usage limits
 
-RoleVerse is invite-only. Google is the only sign-in method, and every page and `/api` request passes through `lib/supabase/middleware.ts`, which checks the signed-in email against the `ALLOWED_EMAILS` env var (`lib/security/allowlist.ts`). Pages redirect to `/unauthorized`; `/api` routes return 403. In production an unset or empty `ALLOWED_EMAILS` denies everyone (fail closed). Google itself is not a gate: an app that asks only for basic sign-in scopes can be used by any Google account, so the check has to live in the app. Setup and the player add/remove steps are in [PRIVATE_BETA.md](PRIVATE_BETA.md).
+RoleVerse is invite-only. Google is the only sign-in method, and every page and `/api` request passes through `lib/supabase/middleware.ts`, which checks the signed-in email against the `ALLOWED_EMAILS` env var (`lib/security/allowlist.ts`). Pages redirect to `/unauthorized`; `/api` routes return 403. In production an unset or empty `ALLOWED_EMAILS` denies everyone (fail closed). Google itself is not a gate: an app that asks only for basic sign-in scopes can be used by any Google account, so the check has to live in the app. Setup and the player add/remove steps are in [PRIVATE_ACCESS.md](PRIVATE_ACCESS.md).
 
 Every AI call is billed to the app's single Anthropic key, so each paid endpoint has a per-user, per-UTC-day cap enforced in SQL by `SECURITY DEFINER` functions that take the user from `auth.uid()` and hardcode the cap:
 
@@ -169,7 +169,7 @@ These sit on top of the older per-campaign counters, which still apply. A unit i
 
 ## Fantasy Grounds
 
-RoleVerse has no live sync with Fantasy Grounds, and none is planned — this was previously documented here as complete, which was inaccurate; no FG bridge code exists in this repo. RoleVerse (or a player's own manual tracking) is the source of truth for character/campaign data. Fantasy Grounds support is planned as a one-way export: generating an FG-importable character record from a RoleVerse character sheet, per game system, as part of the character sheet redesign — a player exports once and imports manually in FG, no ongoing connection. RoleVerse itself is meant to be usable standalone for combat and DM actions, with Fantasy Grounds an optional virtual tabletop layered on top rather than a dependency.
+RoleVerse has no live sync with Fantasy Grounds; it is a companion app that can be used alongside it. RoleVerse (or a player's own manual tracking) is the source of truth for character and campaign data. A player can export a character as an FG-importable record (Dungeon Crawl Classics exports a text sheet to enter by hand), and can import an FG character onto an existing RoleVerse character for AD&D 1E/2E, D&D 5E (2014 and 2024) and Pathfinder 2E, reviewing every change before it's saved. Nothing in RoleVerse requires Fantasy Grounds: the Game Master runs combat in chat and the character sheets track HP, so Fantasy Grounds is optional.
 
 ## Deferred / planned (not yet built)
 

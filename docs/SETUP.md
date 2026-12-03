@@ -76,33 +76,20 @@ You don't need to choose which agent to use — the router selects the right one
 
 ## Supported Game Systems
 
-When you create a campaign, choose from the following. AI rules support varies by system.
+When you create a campaign, choose from the systems below. Each one has a built-in rules reference the Rules Arbiter can search. For full rules, upload your own rulebooks to the campaign; the Rules Arbiter checks your uploads first.
 
-### Full support
-
-| System | Rules AI |
-|--------|---------|
-| **D&D 5E (2014)** | Full SRD — ~2,335 rules chunks ingested via Open5e |
-
-### Partial support (training knowledge + limited RAG)
-
-| System | Rules AI |
-|--------|---------|
-| **AD&D 2nd Edition** | OSRIC-based stub + Claude training knowledge |
-| **Pathfinder 2E** | Claude training knowledge (full data ingestion planned) |
-
-### Available in dropdown — training knowledge only (in development)
-
-These systems appear in the game system selector and work with the AI agents, but have no RAG-backed rules content beyond Claude's training knowledge:
-
-- AD&D 1st Edition
-- D&D 3.5 Edition
-- D&D 4th Edition
-- D&D 5E (2024)
-- Pathfinder 1E
-- Dungeon Crawl Classics
-- The One Ring 1E & 2E
-- Cyberpunk 2020
+| System | Built-in rules reference |
+|--------|--------------------------|
+| **D&D 5E (2014)** | 5E SRD via Open5e: spells, monsters, classes, races and rules |
+| **D&D 5E (2024)** | SRD 5.2 via Open5e: spells, monsters, core rules and conditions |
+| **D&D 3.5** | 3.5 SRD: spells, class spell lists, and the combat and conditions rules |
+| **Pathfinder 2E** | Open-licensed remastered spells and conditions |
+| **AD&D 1st and 2nd Edition** | A hand-written rules summary based on OSRIC, covering where the editions differ |
+| **D&D 4th Edition** | A hand-written rules summary |
+| **Dungeon Crawl Classics** | A hand-written rules summary |
+| **The One Ring 2nd Edition** | A hand-written rules summary |
+| **Cyberpunk 2020** | A hand-written rules summary |
+| **Fallout 2d20** | A hand-written rules summary |
 
 ---
 
@@ -119,9 +106,9 @@ These systems appear in the game system selector and work with the AI agents, bu
 - Try signing in again. Your session may have expired.
 - If the issue persists, clear your browser cookies for the RoleVerse site and try again.
 
-### I see an "Unauthorized" page after signing in
+### I see an "Access Restricted" page after signing in
 
-- Access may be restricted to specific accounts. Contact the RoleVerse administrator to have your Google email added to the allowed list.
+- RoleVerse is a private application, and only invited Google accounts can use it. Contact the RoleVerse administrator to have your Google email added, then sign out and sign in again.
 
 ### The page won't load or looks broken
 

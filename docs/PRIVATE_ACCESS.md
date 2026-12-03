@@ -1,4 +1,4 @@
-# Private Beta Access
+# Private Access
 
 RoleVerse is invite-only. This page covers the settings that keep it that way and how to add or remove a player. The code side is described in [ARCHITECTURE.md](ARCHITECTURE.md#access-and-usage-limits).
 
