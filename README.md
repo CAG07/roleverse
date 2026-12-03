@@ -39,7 +39,7 @@ RoleVerse isn't a virtual tabletop, and it doesn't replace one. If you play in F
 
 ### Character Export and Import
 
-- **Fantasy Grounds**: export characters as Fantasy Grounds files (Dungeon Crawl Classics exports a text sheet to enter by hand); import Fantasy Grounds characters for AD&D 1E/2E, D&D 5E and Pathfinder 2E
+- **Fantasy Grounds**: export characters as Fantasy Grounds files (Dungeon Crawl Classics exports a text sheet to enter by hand); import Fantasy Grounds characters for AD&D 1E/2E, D&D 5E (2014 and 2024) and Pathfinder 2E
 - **Plain text and print**: export or import any character as text, or print it and save it as a PDF
 - **Kanka**: export characters, NPCs and session journals as CSV files for Kanka
 

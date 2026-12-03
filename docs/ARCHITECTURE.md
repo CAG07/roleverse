@@ -169,7 +169,7 @@ These sit on top of the older per-campaign counters, which still apply. A unit i
 
 ## Fantasy Grounds
 
-RoleVerse is a companion to Fantasy Grounds, not a live connection to it. RoleVerse (or a player's own manual tracking) is the source of truth for character and campaign data. A player can export a character as an FG-importable record (Dungeon Crawl Classics exports a text sheet instead), or import an FG character back for review. RoleVerse works on its own for combat and DM actions, with Fantasy Grounds an optional virtual tabletop alongside it rather than a dependency.
+RoleVerse has no live sync with Fantasy Grounds; it is a companion app that can be used alongside it. RoleVerse (or a player's own manual tracking) is the source of truth for character and campaign data. A player can export a character as an FG-importable record (Dungeon Crawl Classics exports a text sheet to enter by hand), and can import an FG character onto an existing RoleVerse character for AD&D 1E/2E, D&D 5E (2014 and 2024) and Pathfinder 2E, reviewing every change before it's saved. Nothing in RoleVerse requires Fantasy Grounds: the Game Master runs combat in chat and the character sheets track HP, so Fantasy Grounds is optional.
 
 ## Deferred / planned (not yet built)
 
