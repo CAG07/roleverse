@@ -106,9 +106,9 @@ When you create a campaign, choose from the systems below. Each one has a built-
 - Try signing in again. Your session may have expired.
 - If the issue persists, clear your browser cookies for the RoleVerse site and try again.
 
-### I see an "Unauthorized" page after signing in
+### I see an "Access Restricted" page after signing in
 
-- Access may be restricted to specific accounts. Contact the RoleVerse administrator to have your Google email added to the allowed list.
+- RoleVerse is a private application, and only invited Google accounts can use it. Contact the RoleVerse administrator to have your Google email added, then sign out and sign in again.
 
 ### The page won't load or looks broken
 
