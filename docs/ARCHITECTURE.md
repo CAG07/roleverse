@@ -87,32 +87,22 @@ Supabase Storage (S3-backed under the hood — a Storage "bucket" is the same pr
 
 | Bucket | Access | Path convention | Used by |
 |--------|--------|------------------|---------|
-| `campaign-pdfs` | Private — RLS restricts both read and write to the owning user's folder | `{user_id}/{campaign_id}/{timestamp}-{filename}` | `CampaignFilesPanel` — upload (PDF, `.txt`, or `.md`, 20MB/file) / list / delete, auto-indexed into `campaign_embeddings` immediately on upload (see RAG below). 25MB per campaign. |
-| `campaign-scenes` | Public read, RLS-restricted write | `{user_id}/{campaign_id}/{timestamp}-{filename}` | `CampaignScenesPanel` (photo library — **images only**, video was considered and deliberately dropped: a single large video would disproportionately eat the per-campaign/Free-tier budget for one asset) + `ScenePickerModal` (attach one as the active in-session scene). 5MB/file, 25MB per campaign. |
+| `campaign-pdfs` | Private — RLS restricts both read and write to the owning user's folder | `{user_id}/{campaign_id}/{timestamp}-{filename}` | `CampaignFilesPanel` — upload (PDF, `.txt`, or `.md`, 50MB/file) / list / delete, auto-indexed into `campaign_embeddings` immediately on upload (see RAG below). 100MB per campaign. |
+| `campaign-oracle-refs` | Private — RLS restricts both read and write to the owning user's folder | `{user_id}/{campaign_id}/{timestamp}-{filename}` | `OracleRefsPanel` — oracle reference uploads (PDF, `.txt`, or `.md`, 50MB/file), indexed for the Oracle. 100MB per campaign. |
+| `campaign-scenes` | Public read, RLS-restricted write | `{user_id}/{campaign_id}/{timestamp}-{filename}` | `CampaignScenesPanel` (photo library — **images only**, video was considered and deliberately dropped: a single large video would disproportionately eat the per-campaign budget for one asset) + `ScenePickerModal` (attach one as the active in-session scene). 5MB/file, 25MB per campaign. |
 | `campaign-covers` | Public read, RLS-restricted write | `{user_id}/{campaign_id}/cover.jpg` | Campaign card thumbnails (`EditCampaignPage`, `CampaignsListPage`) — client-side resized to a 1024×1024 JPEG before upload, 5MB source-file cap |
 | `character-avatars` | Public read, RLS-restricted write | `{user_id}/...` | Provisioned in the initial schema; not yet wired to any UI |
 
 Public buckets mean anyone with the direct file URL can view it without authentication (same model as most apps' avatar/thumbnail URLs) — appropriate since these images aren't sensitive. Writes stay RLS-gated to the owning user's folder regardless of a bucket's public/private read setting.
 
-**Per-campaign storage caps** (`lib/storage/check-quota.ts`'s `assertWithinQuota`, used by both `CampaignFilesPanel` and `CampaignScenesPanel`): enforced **client-side only**, matching the existing per-file caps' enforcement level — there's no server-side upload route for any bucket today (all uploads go browser→Storage directly via the client SDK), so server-side-only aggregate enforcement while per-file caps stay client-side would be an inconsistent asymmetry, not a real security improvement. Same known gap as the per-file caps: bypassable by a modified client. A bucket-level size/MIME-type limit in the Supabase dashboard, or a real upload-proxy route, would close this as defense-in-depth if it ever matters.
-
-Numbers were set against the **Free plan's 1GB total, project-wide** storage ceiling (verified against Supabase's own pricing page, not a secondary source) — a 50MB combined ceiling per campaign (25MB modules + 25MB scenes) means roughly 20 campaigns' worth of fully-maxed usage before the whole project needs a Pro upgrade, without making the features too cramped to actually use (a typical module PDF is 5-20MB; a handful of 5MB-or-under photos covers most scene libraries). This isn't a hard mathematical guarantee against every campaign maxing out simultaneously — that would require caps small enough to make the features nearly useless — it's realistic-case headroom with a bounded worst case, the same "worst-case ceiling vs. realistic average" framing used for the cost table below.
+**Per-campaign storage caps** (`lib/storage/check-quota.ts`'s `assertWithinQuota`, used by `CampaignFilesPanel`, `OracleRefsPanel` and `CampaignScenesPanel`) are checked before each upload, alongside the per-file caps: 100MB each for modules and oracle references, 25MB for scenes.
 
 **Known gaps, not yet built:**
 - Deleting a campaign does not cascade-delete its Storage files — Postgres row deletes don't automatically remove Storage objects, so orphaned files accumulate today. A natural fit for the Tier 2.1 rate-limiting work on the roadmap when prioritized, not blocking for current usage.
 
 **Storage cost, Free vs. Pro** (from Supabase's pricing page):
-- **Free (current plan): 1GB file storage, hard cap, project-wide** — not per-campaign, not per-bucket. No paid overage on Free; Supabase emails a warning approaching the limit, then blocks new uploads once hit (not silent billing). This is the actual near-term constraint, well ahead of any per-campaign cap above.
+- **Free: 1GB file storage, project-wide.** No paid overage; Supabase warns as usage approaches the limit, then blocks new uploads.
 - **Pro: $25/month, 100GB file storage included, $0.0213/GB/month overage.**
-
-| Campaigns | Worst-case (both caps maxed, 50MB/campaign) | Cost | Realistic (~5MB/campaign avg, this project's own estimate) | Cost |
-|---|---|---|---|---|
-| 50 | 2.5GB | $25 (within 100GB) | 250MB | $25 |
-| 200 | 10GB | $25 | 1GB | $25 |
-| 1,000 | 50GB | $25 | 5GB | $25 |
-| 5,000 | 250GB | ~$28.20 | 25GB | $25 |
-
-At these cap sizes, cost stays flat at the $25 Pro base through thousands of campaigns even in the worst case — the caps function purely as a per-campaign abuse guard, not a real cost lever at any scale worth planning around yet.
 
 ## Ingestion
 
@@ -165,7 +155,7 @@ Every AI call is billed to the app's single Anthropic key, so each paid endpoint
 | Map scans started | 10 | `consume_ai_quota('map_scan_start')` |
 | Map pages read | 60 | `consume_ai_quota('map_page_read')` |
 
-These sit on top of the older per-campaign counters, which still apply. A unit is spent only once a request is about to make the paid call: requests refused by the other limit, short sessions that get the placeholder summary, busy map scans and oracle questions with no matching reference all spend nothing. Where a refusal must come before work that can't be undone (claiming a map scan, the oracle's embedding call), `isAiQuotaExhausted` reads the user's row first without spending. The helpers fail open on a database error, so a hiccup never locks a player out; the Anthropic Console spend limit is the backstop. Display text for the caps lives in `lib/usage/quota.ts` and `lib/sessions/rate-limit.ts`; a unit test checks the quota table against the migration.
+These sit on top of the older per-campaign counters, which still apply. A unit is spent only once a request is about to make the paid call: requests refused by the other limit, short sessions that get the placeholder summary, busy map scans and oracle questions with no matching reference all spend nothing. Where a refusal must come before work that can't be undone (claiming a map scan, the oracle's embedding call), `isAiQuotaExhausted` reads the user's row first without spending. A monthly spend limit in the Anthropic Console is the backstop. Display text for the caps lives in `lib/usage/quota.ts` and `lib/sessions/rate-limit.ts`; a unit test checks the quota table against the migration.
 
 ## Fantasy Grounds
 
