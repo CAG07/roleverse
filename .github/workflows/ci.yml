@@ -108,12 +108,8 @@ jobs:
           test -n "$ANTHROPIC_HAIKU_MODEL" || (echo "ANTHROPIC_HAIKU_MODEL is not set" && exit 1)
 
       - name: Run Tests
+        # Unit tests need no secrets; any test that needs a key sets a fake one.
         run: npm test -- --coverage --passWithNoTests
-        env:
-          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 
       - name: Upload Coverage
         if: always()
