@@ -152,20 +152,25 @@
   font-size: 0.9375rem;
   font-weight: 600;
   letter-spacing: 0.06em;
+  line-height: 1.35;
   color: var(--ivory);
-  margin: 0 0 0.375rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  margin: 0;
+  /* Long module titles wrap instead of being cut off. */
+  overflow-wrap: anywhere;
 }
+/* A module-style rule separates the game system from the title above it. */
 .gameSystemBadge {
+  display: block;
+  margin-top: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: var(--rule-gold);
   font-family: var(--font-heading);
   font-size: 0.75rem;
   font-weight: 600;
+  line-height: 1.4;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--ivory);
-  display: inline-block;
+  color: var(--gold);
 }
 
 /* Scrollable content */
