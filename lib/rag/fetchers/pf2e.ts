@@ -12,9 +12,7 @@
 // keeps only the packs listed below. Only remastered entries published under the
 // ORC or OGL license are ingested (about 4,000 legacy entries are skipped).
 
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
-import { Parser, type ReadEntry } from 'tar';
+import { entries } from 'tar';
 
 import type { RagChunk } from '../types';
 import { fetchWithRetry } from './utils';
@@ -60,28 +58,19 @@ export async function* fetchPf2eChunks(onProgress?: ProgressCallback): AsyncGene
   const chunks: RagChunk[] = [];
   const packPattern = new RegExp(`^[^/]+/packs/pf2e/(${TARGET_PACKS.join('|')})/.+\\.json$`);
 
-  const parser = new Parser({
-    onReadEntry: (entry: ReadEntry) => {
-      const match = packPattern.exec(entry.path);
-      if (entry.type !== 'File' || !match || entry.path.endsWith('_folders.json')) {
-        entry.resume();
-        return;
-      }
-      const parts: Buffer[] = [];
-      entry.on('data', (d: Buffer) => parts.push(d));
-      entry.on('end', () => {
-        try {
-          const parsed = JSON.parse(Buffer.concat(parts).toString('utf-8')) as FoundryEntry;
-          const chunk = entryToChunk(parsed, match[1]);
-          if (chunk) chunks.push(chunk);
-        } catch {
-          // Malformed entry — skip it rather than failing the whole run.
-        }
-      });
-    },
-  });
+  for await (const entry of entries(res.body)) {
+    const match = packPattern.exec(entry.path);
+    if (entry.type !== 'File' || !match || entry.path.endsWith('_folders.json')) continue;
 
-  await pipeline(Readable.fromWeb(res.body as import('node:stream/web').ReadableStream), parser);
+    const body = await entry.text();
+    try {
+      const parsed = JSON.parse(body) as FoundryEntry;
+      const chunk = entryToChunk(parsed, match[1]);
+      if (chunk) chunks.push(chunk);
+    } catch {
+      // Malformed entry — skip it rather than failing the whole run.
+    }
+  }
 
   if (chunks.length === 0) {
     throw new Error('PF2E tarball contained no ingestible entries — check the pack names and pinned commit.');
