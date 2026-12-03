@@ -100,10 +100,6 @@ Public buckets mean anyone with the direct file URL can view it without authenti
 **Known gaps, not yet built:**
 - Deleting a campaign does not cascade-delete its Storage files — Postgres row deletes don't automatically remove Storage objects, so orphaned files accumulate today. A natural fit for the Tier 2.1 rate-limiting work on the roadmap when prioritized, not blocking for current usage.
 
-**Storage cost, Free vs. Pro** (from Supabase's pricing page):
-- **Free: 1GB file storage, project-wide.** No paid overage; Supabase warns as usage approaches the limit, then blocks new uploads.
-- **Pro: $25/month, 100GB file storage included, $0.0213/GB/month overage.**
-
 ## Ingestion
 
 Baseline rules content is ingested via a GitHub Actions workflow (`workflow_dispatch`) — the only trigger path. It requires GitHub write access to the repo, which is the actual access boundary (not anything in application code). The pipeline fetches from source (Open5e for 5E SRD, with `document__slug=wotc-srd` filter), chunks, embeds via Voyage, and writes under a new generation, promoting atomically on success. 5E_2014 has ~2335 chunks. ADD2E and PATHFINDER_2E are stubs (training-knowledge fallback / data deferred).
