@@ -1,168 +1,112 @@
 # RoleVerse — Architecture
 
-> This markdown file is the canonical architecture reference.
-
 ## Stack
 
 | Layer | Technology |
 |-------|-----------|
-| **Frontend** | Next.js 16 (App Router, no `src/`), React 19, TypeScript, CSS Modules |
-| **Backend** | Next.js Route Handlers (serverless, Vercel) for AI orchestration and admin/ingestion endpoints; campaign/character/session CRUD goes direct through the Supabase client (RLS-enforced), not through API routes |
-| **Database** | Supabase — PostgreSQL + pgvector + Auth (Google OAuth) + RLS |
-| **AI Agents** | Anthropic Claude API (Sonnet for agents, Haiku for routing) |
-| **Embeddings** | Voyage AI (`voyage-3-lite`, 512-dimensional) |
-| **Ingestion** | GitHub Actions — manual-trigger workflow per game system |
+| **Frontend** | Next.js 16 (App Router), React 19, TypeScript, CSS Modules |
+| **Backend** | Next.js Route Handlers for AI calls and indexing; campaign, character and session reads and writes go straight through the Supabase client, protected by row-level security |
+| **Database** | Supabase: PostgreSQL, pgvector, Auth and Storage |
+| **AI Agents** | Anthropic Claude (models set by the `ANTHROPIC_*_MODEL` environment variables) |
+| **Embeddings** | Voyage AI (`voyage-3-lite`) |
 | **Hosting** | Vercel |
 
-Auth is Google OAuth SSO only. Each user's data is isolated at the Postgres level via RLS.
+Each user's data is isolated in Postgres by row-level security.
 
 ## Request lifecycle
 
 ```mermaid
 flowchart TD
     Player[Player sends message] --> Route["/api/sessions/[sessionId]/message"]
-    Route --> Router["routeMessage() — Haiku classifier<br/>lib/mcp/coordinator.ts"]
+    Route --> Router["routeMessage() — classifier<br/>lib/mcp/coordinator.ts"]
     Router -->|narration, NPC speech, combat, encounters| GM[Game Master Agent]
     Router -->|rules query| Rules[Rules Arbiter Agent]
     Router -->|recall| Lore[Lore Keeper Agent]
 
     Rules --> Voyage[Voyage embed query]
-    Voyage --> PgVector[(pgvector<br/>match_rules_embeddings)]
+    Voyage --> PgVector[(pgvector)]
     PgVector --> Rules
 
-    Lore --> Transcript[(sessions.transcript<br/>+ campaigns.notes)]
-    GM --> NpcTable[(npcs table)]
+    Lore --> Transcript[(Session transcripts<br/>+ campaign notes)]
+    GM --> NpcTable[(NPC roster)]
 
     GM --> Claude[Anthropic Claude API]
     Rules --> Claude
     Lore --> Claude
 
     Claude --> SSE[SSE stream to client]
-    SSE --> Persist[(Save to sessions.transcript)]
+    SSE --> Persist[(Save to the session transcript)]
 ```
 
 ## The orchestrator
 
-The orchestrator does **routing, not coordination**. For each player message:
+The orchestrator routes; it doesn't coordinate. For each player message, `routeMessage()` in `lib/mcp/coordinator.ts` asks a small, fast model which of the three agents should answer, and exactly one agent runs. Agents don't call each other.
 
-1. The session message route calls `routeMessage()` in `lib/mcp/coordinator.ts`.
-2. That function sends the message plus a disambiguation prompt to Claude Haiku (fast, cheap) and gets back a single classification — which one of the three agents handles this message.
-3. Exactly one agent runs. Agents do not call each other. The "multi-agent" experience comes from different messages across a conversation going to different specialists, not from agents collaborating on a single response.
+Conversation history is shared across the agents. Each earlier assistant message is labeled with the agent that wrote it, so an agent doesn't mistake another agent's words for its own.
 
-Conversation history is shared across all agents. Each prior assistant message is annotated with an `[Agent Name]` prefix so an agent does not mistake another agent's statements for its own. A cross-agent trust rule in each agent's system prompt establishes that prior agents' statements of campaign fact are canonical and must not be disavowed.
+Despite the `lib/mcp` directory name, this isn't the network Model Context Protocol. It's an in-process tool registry (`lib/mcp/server.ts`, `lib/mcp/tools/`) that exposes tools such as dice rolling and encounter building to Claude's tool use.
 
-Despite the `lib/mcp` directory naming, this is **not** the network Model Context Protocol — it's an in-process tool-registration pattern (`registerTool` / `getToolDefinitions` / tool execution in `lib/mcp/server.ts`) used to expose tools like `roll-dice` and `buildEncounter` to the Claude tool-use API.
+## Agents
 
-## Per-agent context
+| Agent | What it uses |
+|-------|--------------|
+| Game Master | Narration, NPC dialogue, combat and encounters. Loads the party's characters, the NPC roster, the previous session's summary and any uploaded module text. |
+| Rules Arbiter | Rules questions, answered from the built-in rules references and the campaign's uploaded rulebooks, with uploads taking priority. |
+| Lore Keeper | Recall of earlier sessions, from the campaign notes and session transcripts. |
 
-| Agent | Context it gathers | Label color |
-|-------|-------------------|-------------|
-| Game Master | Present-tense narration, in-the-moment NPC dialogue, combat, encounter building (`buildEncounter` tool); loads party characters, referenced NPC roster records, previous session summary, module description | Gold |
-| Rules Arbiter | Voyage-embedded query → `match_rules_embeddings` (pgvector, threshold 0.3, active generation, game-system filtered) → cited SRD chunks | Slate |
-| Lore Keeper | `campaigns.notes` + session transcripts — past-tense recall and continuity | Purple |
+When the Game Master introduces a new named NPC, it can suggest adding them to the roster. Nothing is saved until the player chooses to add them.
 
-## Data layer
+Uploaded text is treated as reference content, never as instructions to the AI.
 
-Core Postgres tables: `campaigns`, `characters`, `sessions`, `npcs`, `campaign_embeddings`.
+## Data
 
-- **RAG:** `campaign_embeddings` holds baseline rules chunks (campaign_id NULL) and may hold per-campaign content. pgvector powers similarity search via `match_rules_embeddings`.
-- **Generation swap:** baseline embeddings are versioned by a `generation` column with an `embedding_generations` state table, enabling zero-downtime re-ingestion (write new generation, atomically promote, delete old).
-- **RLS:** every table is scoped to the owning user (`auth.uid()`) for per-user isolation. The owning-user column name is **not** consistent across tables (`user_id` on `campaigns`/`characters`/`sessions`/`campaign_embeddings`, `owner_id` on `npcs`) — check the actual schema before writing a new query.
-- **NPC roster:** `npcs` per campaign with a 5-value disposition enum and structured `known_facts` JSONB.
-- **Sessions:** find-or-create logic (one active session per campaign), transcript persisted per exchange, AI-generated summary on end, summary injected into the Game Master at the next session's start.
+- **Core tables:** `campaigns`, `characters`, `sessions`, `npcs` and `campaign_embeddings`. The owner column isn't named the same in every table, so check the schema before writing a query.
+- **Rules search:** `campaign_embeddings` holds the built-in rules references and each campaign's uploaded content, searched with pgvector.
+- **Sessions:** one active session per campaign. The transcript is saved after each exchange, and ending a session writes an AI summary that the Game Master reads at the start of the next one.
 
 ## Character sheets
 
-Fully schema-driven and modular per game system — adding or changing a field never requires touching the generic display, form, or persistence code, only the one file for that system.
-
-- **Storage:** `characters` has four flexible JSONB columns (`game_data_stats`, `game_data_combat`, `game_data_saves`, `game_data_skills`) plus `game_data_custom` for player-added custom fields. No schema migration is needed to add new character-sheet fields — they're just new keys in these JSONB blobs.
-- **Schema files** (`lib/character/sheet-schema/{add2e,dnd5e,pf2e,dcc}.ts`): one `SystemSheetSchema` per supported system (`ADD2E`, `5E_2014`, `PATHFINDER_2E`, `DCC`), each a flat list of `SheetField`s. Each field declares a `kind` (`number` | `string` | `string-list` | `record-fixed` | `record-open` | `spell-slots`) and which of the four JSONB columns it belongs to. Field selection mirrors each system's actual mechanical content (ability-derived saves/skills, THAC0, Class DC, thief skills, corruption, etc.) — not any publisher's page layout or artwork, which stays RoleVerse's own visual design throughout.
-- **Generic engine, not per-system code:** `BaseSheet.tsx` (display), `SystemFields.tsx` (create/edit form), and `buildGameDataColumns`/`hydrateSystemFieldsValue` (JSONB bucketing) all read the `SheetField[]` array and render/persist generically by `kind` — none of them contain a single per-system conditional. The only per-system exception is two `gameSystem === 'DCC'` branches in `SystemFields.tsx`, for DCC's bespoke Luck/occupation/mercurial-magic inputs that don't fit the generic field kinds — everything else for DCC (saves, thief skills, corruption, patron taint, known spells) is ordinary schema fields.
-- **Per-system sheet components** (`components/character/sheets/{ADD2ESheet,DND5ESheet,PF2ESheet,DCCSheet}.tsx`): thin wrappers around `BaseSheet` supplying system-specific header text (race/class/level line) and, where needed, bespoke `extra` sections for content that doesn't fit a generic field kind (PF2E's rank-badge-colored proficiency ranks, DCC's live Luck editor and funnel-party roster). `CharacterSheet.tsx` is the single dispatch point, switching on `gameSystem` to the right component; systems without a structured schema (the SETUP.md "training knowledge only, in development" list — AD&D 1E, 3.5E, 4E, 5E 2024, PF1E, The One Ring 1E & 2E, Cyberpunk 2020) fall through to `GenericSheet.tsx`, a flat dump of whatever's in the JSONB columns.
-- **Compact vs. full display:** a `keyStat?: boolean` marker on `number`/`string` fields controls the in-session compact panel (ability scores + HP + `keyStat` fields only — AC everywhere, THAC0 for AD&D 2E, Perception + Hero Points for PF2E). The full sheet (everything) is reachable via a maximize button (`CharacterSheetModal`) from the session view, or directly on the campaign's character detail page.
+Character sheets are driven by one schema file per game system in `lib/character/sheet-schema/`. Each field declares its kind and which JSONB column on `characters` it's stored in, so adding a field needs no migration. One generic renderer (`BaseSheet.tsx`) and one generic form (`SystemFields.tsx`) read those schemas. `CharacterSheet.tsx` picks the sheet component for each system, and `GenericSheet.tsx` is the fallback.
 
 ## Storage
 
-Supabase Storage (S3-backed under the hood — a Storage "bucket" is the same primitive as an S3 bucket, not a lighter abstraction on top of it). Buckets are shared across all users; per-user isolation comes from RLS on `storage.objects` keyed to a `{user_id}/...` folder prefix, not from provisioning a bucket per user or per tenant — that's the standard multi-tenant pattern, and splitting into more buckets would not reduce cost or improve scaling (Supabase bills total GB + egress across the whole project regardless of bucket count).
+Uploads go from the browser straight to Supabase Storage. Each bucket is shared, and storage policies limit every user to their own `{user_id}/...` folder.
 
-| Bucket | Access | Path convention | Used by |
-|--------|--------|------------------|---------|
-| `campaign-pdfs` | Private — RLS restricts both read and write to the owning user's folder | `{user_id}/{campaign_id}/{timestamp}-{filename}` | `CampaignFilesPanel` — upload (PDF, `.txt`, or `.md`, 50MB/file) / list / delete, auto-indexed into `campaign_embeddings` immediately on upload (see RAG below). 100MB per campaign. |
-| `campaign-oracle-refs` | Private — RLS restricts both read and write to the owning user's folder | `{user_id}/{campaign_id}/{timestamp}-{filename}` | `OracleRefsPanel` — oracle reference uploads (PDF, `.txt`, or `.md`, 50MB/file), indexed for the Oracle. 100MB per campaign. |
-| `campaign-scenes` | Public read, RLS-restricted write | `{user_id}/{campaign_id}/{timestamp}-{filename}` | `CampaignScenesPanel` (photo library — **images only**, video was considered and deliberately dropped: a single large video would disproportionately eat the per-campaign budget for one asset) + `ScenePickerModal` (attach one as the active in-session scene). 5MB/file, 25MB per campaign. |
-| `campaign-covers` | Public read, RLS-restricted write | `{user_id}/{campaign_id}/cover.jpg` | Campaign card thumbnails (`EditCampaignPage`, `CampaignsListPage`) — client-side resized to a 1024×1024 JPEG before upload, 5MB source-file cap |
-| `character-avatars` | Public read, RLS-restricted write | `{user_id}/...` | Provisioned in the initial schema; not yet wired to any UI |
+| Bucket | Read access | Holds |
+|--------|-------------|-------|
+| `campaign-pdfs` | Owner only | Uploaded modules and rulebooks (PDF, `.txt`, `.md`), indexed for the agents on upload |
+| `campaign-oracle-refs` | Owner only | Oracle reference uploads, indexed for the Oracle |
+| `campaign-scenes` | Public link | Scene Library images |
+| `campaign-covers` | Public link | Campaign cover images |
+| `character-avatars` | Public link | Reserved for character portraits |
 
-Public buckets mean anyone with the direct file URL can view it without authentication (same model as most apps' avatar/thumbnail URLs) — appropriate since these images aren't sensitive. Writes stay RLS-gated to the owning user's folder regardless of a bucket's public/private read setting.
+Anyone with a public bucket's direct file link can view that image. Per-file and per-campaign upload limits are set in the upload components (`CampaignFilesPanel`, `OracleRefsPanel`, `lib/campaigns/scene-assets.ts`).
 
-**Per-campaign storage caps** (`lib/storage/check-quota.ts`'s `assertWithinQuota`, used by `CampaignFilesPanel`, `OracleRefsPanel` and `CampaignScenesPanel`) are checked before each upload, alongside the per-file caps: 100MB each for modules and oracle references, 25MB for scenes.
+## Indexing
 
-**Known gaps, not yet built:**
-- Deleting a campaign does not cascade-delete its Storage files — Postgres row deletes don't automatically remove Storage objects, so orphaned files accumulate today. A natural fit for the Tier 2.1 rate-limiting work on the roadmap when prioritized, not blocking for current usage.
+The built-in rules references are loaded with `scripts/run-ingestion.ts`, either locally or through the `ingest-rules` GitHub Actions workflow. Each run chunks the source, embeds it with Voyage and writes it under a new generation, switching over only when the run succeeds.
 
-## Ingestion
-
-Baseline rules content is ingested via a GitHub Actions workflow (`workflow_dispatch`) — the only trigger path. It requires GitHub write access to the repo, which is the actual access boundary (not anything in application code). The pipeline fetches from source (Open5e for 5E SRD, with `document__slug=wotc-srd` filter), chunks, embeds via Voyage, and writes under a new generation, promoting atomically on success. 5E_2014 has ~2335 chunks. ADD2E and PATHFINDER_2E are stubs (training-knowledge fallback / data deferred).
-
-An in-app `/admin` page + `POST /api/admin/ingest` existed as a second trigger path (gated by an `ADMIN_EMAILS` env var allowlist) and was removed — GitHub Actions already covered the need, and the app-side gate had a fail-open bug (`adminEmails.length > 0 && !includes(...)` grants access to *everyone* if `ADMIN_EMAILS` is ever unset, rather than denying). Removing the redundant path removed the bug along with it, rather than patching a check that shouldn't have existed as a second privileged surface in the first place.
-
-**When an admin page would earn its place again:** nothing in the current architecture needs one. The natural trigger point is Tier 2 monetization (credits/subscriptions) — looking up a user's credit balance or subscription state for a support request, manually adjusting a balance, or seeing who hasn't accepted an updated ToS are genuine admin tasks that don't fit any existing player-facing UI. Until then, Supabase's own dashboard covers the rare cases where direct data access is needed. If one is built, keep it scoped to that actual need rather than growing back into a general ingestion/ops console — and gate it fail-closed (deny by default, allow only on an explicit match) rather than repeating this bug's shape.
-
-**Campaign content ingestion:** a player-uploaded PDF/`.txt`/`.md` file is indexed automatically immediately after upload (`CampaignFilesPanel`, no separate "index" step) via `POST /api/campaigns/[id]/modules/ingest` (`lib/rag/ingest-campaign-pdf.ts`). This reuses the baseline pipeline's building blocks (`chunkText`, `embedBatch`) but is a separate, simpler orchestrator — no generation-swap, writes go through the request-scoped RLS-protected client rather than the service-role client, since `campaign_embeddings`' insert policy already permits `campaign_id IS NOT NULL AND auth.uid() = user_id` (added in `20260301000000_rag_phase_6a.sql`, which also added the `user_pdf` `source_type` — this feature was schema-ready well before it was built). Text extraction branches on file type: `.pdf` goes through `pdf-parse-fork` (a dependency that predates this feature, previously unused); `.txt`/`.md` is read directly as UTF-8, no parsing needed.
-
-**Campaign-specific content is treated as authoritative, not just "reference material"** — a deliberate two-axis framing applied everywhere this content is injected: (1) it can never redirect the AI's behavior/instructions (standard injection defense), and (2) it *is* the canonical answer within its domain, superseding baseline SRD text or the model's generic training knowledge when they conflict — the same posture this project's own CLAUDE.md takes ("these instructions OVERRIDE default behavior"). This requires guaranteed retrieval, not just prompt wording: `match_rules_embeddings` unions baseline (`campaign_id IS NULL`) and campaign-scoped rows into *one* ranked pool, so a campaign-specific chunk can lose its slot to an unrelated but higher-scoring baseline chunk — wording alone can't fix that, since the content might not even be retrieved. `match_campaign_priority_embeddings` (`20260808000000_match_campaign_priority_embeddings.sql`) is a separate function scoped to a single campaign's own rows only (parameterized by `source_types TEXT[]`, no baseline union, no `game_system` filter needed), so this content only ever competes against other rows from the *same* campaign:
-
-- **Game Master** (`lib/mcp/agents/game-master.ts`) calls it with `['user_pdf']` on every turn (the player's message is the query), formatted as a new "## Uploaded Module Reference" system-prompt block — grounds narration (rooms, NPCs, plot) in the actual uploaded text instead of just the model's general memory of the module.
-- **Rules Arbiter** (`lib/mcp/agents/rules-arbiter.ts`) calls it the same way, as a new "## This Campaign's Rules Overrides" block positioned *before* its existing baseline-mixed "## Retrieved Rules Context" block, with explicit instruction that this section wins on conflict.
-- **Lore Keeper does not need this mechanism** — verified by reading `lore-keeper.ts` directly: it already reads `campaigns.notes` + `sessions.transcript` exclusively (no `campaign_embeddings`/baseline content mixed in at all), and its system prompt already says campaign notes/transcripts are the *only* canonical source for past-session questions. Nothing for player-introduced lore to lose priority to.
-- A **house-rules editor UI was considered and dropped**: since any upload already gets this same guaranteed-retrieval/priority treatment, a player can upload a house-rules `.txt`/`.md`/`.pdf` the same way they'd upload a module — no dedicated editor needed. `source_type = 'house_rule'` remains an allowed-but-unused value in the `campaign_embeddings` CHECK constraint, not a feature to build toward.
-
-Because this pipes arbitrary user-uploaded text into context blocks agents treat as authoritative, both the Rules Arbiter's existing "## Retrieved Rules Context" block and the new blocks above carry explicit prompt-injection framing, matching the pattern the Game Master already uses for `module_description`.
+A file a player uploads to a campaign is indexed right away through `POST /api/campaigns/[id]/modules/ingest` (`lib/rag/ingest-campaign-pdf.ts`).
 
 ## Streaming
 
-Agent responses stream to the client via Server-Sent Events:
+Agent responses stream to the browser as Server-Sent Events:
 
 ```
-event: agent_type   → which agent is responding (sets label immediately)
-event: token        → incremental text chunks
-event: error        → stream failed; any partial content is persisted with a "[truncated]" marker
-event: done         → stream complete
+event: agent_type   → which agent is responding
+event: token        → incremental text
+event: error        → the stream failed; any partial reply is saved with a "[truncated]" marker
+event: done         → the stream is complete
 ```
 
-The full response is accumulated server-side and saved to `sessions.transcript`.
-
-NPC roster entries are not proposed inline during chat. A player or GM explicitly triggers **Extract NPCs** on a session, which parses the transcript (`lib/sessions/extract-npcs.ts`) and surfaces proposals for approval in the NPC roster UI.
+The full response is saved to the session transcript.
 
 ## Access and usage limits
 
-RoleVerse is invite-only. Google is the only sign-in method, and every page and `/api` request passes through `lib/supabase/middleware.ts`, which checks the signed-in email against the `ALLOWED_EMAILS` env var (`lib/security/allowlist.ts`). Pages redirect to `/unauthorized`; `/api` routes return 403. Supabase's Before User Created hook calls `app/api/auth/before-user-created/route.ts`, which checks the same list (after verifying the request's Standard Webhooks signature with `SUPABASE_AUTH_HOOK_SECRET`), so Supabase never creates an account for an email that isn't on it. In production an unset or empty `ALLOWED_EMAILS` denies everyone (fail closed). Google itself is not a gate: an app that asks only for basic sign-in scopes can be used by any Google account, so the check has to live in the app. Setup and the player add/remove steps are in [PRIVATE_ACCESS.md](PRIVATE_ACCESS.md).
+Only accounts listed in `ALLOWED_EMAILS` can use the app. The middleware (`lib/supabase/middleware.ts`) checks the signed-in email on every page and `/api` request, and `app/api/auth/before-user-created/route.ts` lets Supabase's Before User Created hook refuse sign-ups from emails that aren't on the list. Setup is in [PRIVATE_ACCESS.md](PRIVATE_ACCESS.md).
 
-Every AI call is billed to the app's single Anthropic key, so each paid endpoint has a per-user, per-UTC-day cap enforced in SQL by `SECURITY DEFINER` functions that take the user from `auth.uid()` and hardcode the cap:
-
-| Action | Cap | Enforced by |
-|---|---|---|
-| Chat messages | 75 | `increment_message_rate_limit()` |
-| Character generate + fill-in | 10 | `consume_ai_quota('character_generate')` |
-| NPC generate | 15 | `consume_ai_quota('npc_generate')` |
-| Oracle consultations | 20 | `consume_ai_quota('oracle_consult')` |
-| Session summaries | 10 | `consume_ai_quota('session_summary')` (over the cap, the session still ends without a summary) |
-| Module + oracle-reference indexing | 5 | `consume_ai_quota('module_ingest')` |
-| Map scans started | 10 | `consume_ai_quota('map_scan_start')` |
-| Map pages read | 60 | `consume_ai_quota('map_page_read')` |
-
-These sit on top of the older per-campaign counters, which still apply. A unit is spent only once a request is about to make the paid call: requests refused by the other limit, short sessions that get the placeholder summary, busy map scans and oracle questions with no matching reference all spend nothing. Where a refusal must come before work that can't be undone (claiming a map scan, the oracle's embedding call), `isAiQuotaExhausted` reads the user's row first without spending. A monthly spend limit in the Anthropic Console is the backstop. Display text for the caps lives in `lib/usage/quota.ts` and `lib/sessions/rate-limit.ts`; a unit test checks the quota table against the migration.
+Each AI feature has a per-user daily limit, enforced in the database. The limits are set in the `consume_ai_quota` and `increment_message_rate_limit` functions in `supabase/migrations/`, with the matching display text in `lib/usage/quota.ts` and `lib/sessions/rate-limit.ts`.
 
 ## Fantasy Grounds
 
-RoleVerse has no live sync with Fantasy Grounds; it is a companion app that can be used alongside it. RoleVerse (or a player's own manual tracking) is the source of truth for character and campaign data. A player can export a character as an FG-importable record (Dungeon Crawl Classics exports a text sheet to enter by hand), and can import an FG character onto an existing RoleVerse character for AD&D 1E/2E, D&D 5E (2014 and 2024) and Pathfinder 2E, reviewing every change before it's saved. Nothing in RoleVerse requires Fantasy Grounds: the Game Master runs combat in chat and the character sheets track HP, so Fantasy Grounds is optional.
-
-## Deferred / planned (not yet built)
-
-- TTS / voice output for NPCs (optional, off-by-default) — still open, needs a real decision (voice selection, autoplay, cost/UX) before building
-- ~~Voice input transcription~~ — **done, not deferred.** RoleVerse was never going to build its own STT pipeline; players use their browser/OS's native voice-to-text to dictate into the chat input, entirely outside the app. `VoiceStatus` (a real `getUserMedia` permission toggle, captures/sends nothing) is the only piece RoleVerse owns here, and it's shipped.
-- Uploaded content feeds the Game Master and Rules Arbiter (see "Campaign content ingestion" above) — the Lore Keeper still doesn't do RAG search at all (it reads `campaigns.notes` + transcripts directly, and doesn't need to — see above). A dedicated house-rules editor was considered and dropped, not deferred — uploads already get the same priority treatment.
-- ~~On-demand AI scene generation~~ — **removed, not deferred.** Not a planned feature. The scene asset library (upload/attach photos, images only — video was considered and dropped, see Storage) is the whole feature; there's no plan to generate new images on demand.
-- Kanka integration for external lore management
-- PF2E proper data sourcing
-- Fantasy Grounds one-way character sheet export (see "Fantasy Grounds" above) — tied to the character sheet redesign, not yet built
+RoleVerse has no live connection to Fantasy Grounds; it works alongside it as a companion app. Players can export a character as a file Fantasy Grounds can import (Dungeon Crawl Classics exports a text sheet to enter by hand), and import a Fantasy Grounds character for AD&D 1E/2E, D&D 5E (2014 and 2024) and Pathfinder 2E, reviewing every change before it's saved.
