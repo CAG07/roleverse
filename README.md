@@ -2,7 +2,7 @@
 
 A tabletop RPG companion that brings **AI-powered DM assistance** to your solo campaigns. Use it on its own, or as a companion app alongside **Fantasy Grounds** and your own table.
 
-## 🖥️ Web App
+## 📜 Web App
 
 The three-column session layout with sidebar navigation, AI chat with scene display, and character sheet panel.
 
