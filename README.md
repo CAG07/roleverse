@@ -89,7 +89,6 @@ RoleVerse is meant to be run as your own copy, with your own accounts and API ke
    - `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `ANTHROPIC_HAIKU_MODEL`, `ANTHROPIC_VISION_MODEL`
    - `VOYAGE_API_KEY`
    - `ALLOWED_EMAILS`: a comma-separated list of accounts allowed in. In production, nobody can sign in until it's set.
-   - `SUPABASE_AUTH_HOOK_SECRET`: the secret for Supabase's Before User Created hook, which stops accounts being created for anyone not on that list. Setup is in [PRIVATE_ACCESS.md](docs/PRIVATE_ACCESS.md).
 5. **Load the built-in rules references** for the systems you play, for example `npx tsx scripts/run-ingestion.ts 5E_2014`. The script needs `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` and `VOYAGE_API_KEY`; `GITHUB_TOKEN` is optional and helps with the D&D 3.5 and Pathfinder 2E sources. The system IDs are listed in `scripts/run-ingestion.ts`.
 
 Players then sign in with Google and accept the Terms of Use. See [SETUP.md](docs/SETUP.md) for how to play, and [PRIVATE_ACCESS.md](docs/PRIVATE_ACCESS.md) for adding and removing players.
