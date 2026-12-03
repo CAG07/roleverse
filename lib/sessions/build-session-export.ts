@@ -17,7 +17,7 @@ const AGENT_LABELS: Record<string, string> = {
   encounter_builder: 'Encounter Builder',
 };
 
-function entrySpeaker(entry: TranscriptEntry): string {
+export function entrySpeaker(entry: TranscriptEntry): string {
   if (entry.role === 'player') return 'Player';
   if (entry.role === 'oracle') return 'Oracle';
   if (entry.role === 'agent') return AGENT_LABELS[entry.agentType ?? 'game_master'] ?? 'Game Master';

@@ -50,9 +50,9 @@ Despite the `lib/mcp` directory name, this isn't the network Model Context Proto
 
 | Agent | What it uses |
 |-------|--------------|
-| Game Master | Narration, NPC dialogue, combat and encounters. Loads the party's characters, the NPC roster, the previous session's summary and any uploaded module text. |
+| Game Master | Narration, NPC dialogue, combat and encounters. Loads the party's characters, the NPC roster, every past session's summary, matching moments from earlier sessions and any uploaded module text. |
 | Rules Arbiter | Rules questions, answered from the built-in rules references and the campaign's uploaded rulebooks, with uploads taking priority. |
-| Lore Keeper | Recall of earlier sessions, from the campaign notes and session transcripts. |
+| Lore Keeper | Recall of earlier sessions, from the campaign notes, session transcripts and a search of every past session. |
 
 When the Game Master introduces a new named NPC, it can suggest adding them to the roster. Nothing is saved until the player chooses to add them.
 
@@ -62,7 +62,7 @@ Uploaded text is treated as reference content, never as instructions to the AI.
 
 - **Core tables:** `campaigns`, `characters`, `sessions`, `npcs` and `campaign_embeddings`. The owner column isn't named the same in every table, so check the schema before writing a query.
 - **Rules search:** `campaign_embeddings` holds the built-in rules references and each campaign's uploaded content, searched with pgvector.
-- **Sessions:** one active session per campaign. The transcript is saved after each exchange, and ending a session writes an AI summary that the Game Master reads at the start of the next one.
+- **Sessions:** one active session per campaign. The transcript is saved after each exchange, and ending a session writes an AI summary and indexes the transcript so later sessions can search it. The whole current session is sent with each message, and the Game Master's fixed instructions, campaign memory and conversation history are prompt-cached.
 
 ## Character sheets
 
@@ -87,6 +87,8 @@ Anyone with a public bucket's direct file link can view that image. Per-file and
 The built-in rules references are loaded with `scripts/run-ingestion.ts`, either locally or through the `ingest-rules` GitHub Actions workflow. Each run chunks the source, embeds it with Voyage and writes it under a new generation, switching over only when the run succeeds.
 
 A file a player uploads to a campaign is indexed right away through `POST /api/campaigns/[id]/modules/ingest` (`lib/rag/ingest-campaign-pdf.ts`).
+
+When a session ends, its transcript is indexed as `session_log` excerpts (`lib/sessions/index-session-log.ts`). Older sessions that were never indexed are picked up on later session ends.
 
 ## Streaming
 

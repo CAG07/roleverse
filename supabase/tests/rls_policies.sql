@@ -4,7 +4,7 @@
 
 BEGIN;
 
-SELECT plan(34);
+SELECT plan(35);
 
 -- ============================================================================
 -- 1. Verify RLS is enabled on every table in the public schema
@@ -384,6 +384,17 @@ SELECT ok(
       AND pronamespace = 'public'::regnamespace
   ),
   'handle_new_campaign function exists'
+);
+
+-- ============================================================================
+-- 6. Past-session excerpts can be indexed
+-- ============================================================================
+
+SELECT ok(
+  pg_get_constraintdef(
+    (SELECT oid FROM pg_constraint WHERE conname = 'campaign_embeddings_source_type_check')
+  ) LIKE '%session_log%',
+  'campaign_embeddings source_type allows session_log'
 );
 
 SELECT * FROM finish();

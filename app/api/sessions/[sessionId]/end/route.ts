@@ -9,6 +9,7 @@ import { createClient } from '@/lib/supabase/server';
 import { getGameSystem } from '@/lib/game-systems/registry';
 import { generateSessionSummary, needsAiSummary } from '@/lib/sessions/generate-summary';
 import { computePlayTimeSeconds } from '@/lib/sessions/play-time';
+import { indexPendingSessionLogs } from '@/lib/sessions/index-session-log';
 import { consumeAiQuota } from '@/lib/usage/quota';
 import type { TranscriptEntry } from '@/lib/types/session';
 
@@ -114,6 +115,14 @@ export async function POST(
           console.error(`[session-end] Summary generation failed for ${ended.id}:`, err);
         }
       }
+
+      // Make this session (and any older ones not yet indexed) searchable, so
+      // the Game Master and Lore Keeper can recall exact details later.
+      await indexPendingSessionLogs(supabase, {
+        id: session.campaign_id as string,
+        ownerId: user.id,
+        gameSystem: systemId,
+      });
     });
   }
 

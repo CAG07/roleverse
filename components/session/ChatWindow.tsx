@@ -19,7 +19,6 @@ import { updateCharacterHp } from '@/lib/characters/character-updates';
 import { useHpUpdate } from '@/lib/characters/hp-update-context';
 import { transcriptToMessages } from '@/lib/sessions/transcript-to-messages';
 import { MAX_MESSAGE_LENGTH } from '@/lib/sessions/rate-limit';
-import { MAX_HISTORY_MESSAGES } from '@/lib/sessions/history';
 
 /** Kept in sync with ChatWindow.module.css's `.inputTextarea` max-height (~2in cap). */
 const MAX_TEXTAREA_HEIGHT_PX = 192;
@@ -316,10 +315,8 @@ export default function ChatWindow({
     setIsLoading(true);
 
     const currentMessages = [...messagesRef.current, playerMsg];
-    // The server trims to the same limit; trimming here keeps the request small.
     const history: AgentMessage[] = currentMessages
       .filter((m) => m.role === 'player' || m.role === 'agent')
-      .slice(-MAX_HISTORY_MESSAGES)
       .map((m) => {
         if (m.role === 'player') return { role: 'user' as const, content: m.content };
         const cfg = getAgentConfig(m.agentType);
