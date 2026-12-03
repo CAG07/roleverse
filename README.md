@@ -9,7 +9,7 @@ The three-column session layout with sidebar navigation, AI chat with scene disp
 ![RoleVerse Web App Session View](assets/demo/web-app-session.png)
 
 ### A Companion to Fantasy Grounds
-RoleVerse isn't a virtual tabletop, and it doesn't replace one. It works alongside your preferred virtual tabletop or as a standalone companion for solo play.
+RoleVerse isn't a virtual tabletop and it doesn't replace one. It works alongside your preferred virtual tabletop or as a standalone companion for solo play.
 
 <a href="https://www.fantasygrounds.com">
   <img src="https://github.com/user-attachments/assets/3a4b905f-182d-4f56-ae52-af336e83528c" alt="Fantasy Grounds Unity" />
