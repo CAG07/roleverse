@@ -169,7 +169,7 @@ These sit on top of the older per-campaign counters, which still apply. A unit i
 
 ## Fantasy Grounds
 
-RoleVerse has no live sync with Fantasy Grounds, and none is planned — this was previously documented here as complete, which was inaccurate; no FG bridge code exists in this repo. RoleVerse (or a player's own manual tracking) is the source of truth for character/campaign data. Fantasy Grounds support is planned as a one-way export: generating an FG-importable character record from a RoleVerse character sheet, per game system, as part of the character sheet redesign — a player exports once and imports manually in FG, no ongoing connection. RoleVerse itself is meant to be usable standalone for combat and DM actions, with Fantasy Grounds an optional virtual tabletop layered on top rather than a dependency.
+RoleVerse has no live sync with Fantasy Grounds, and none is planned — this was previously documented here as complete, which was inaccurate; no FG bridge code exists in this repo. RoleVerse (or a player's own manual tracking) is the source of truth for character/campaign data. Fantasy Grounds support is a one-way export and import instead: a player exports a character as an FG-importable record (Dungeon Crawl Classics exports a text sheet instead), or imports an FG character back for review, with no ongoing connection. RoleVerse itself is meant to be usable standalone for combat and DM actions, with Fantasy Grounds an optional virtual tabletop layered on top rather than a dependency.
 
 ## Deferred / planned (not yet built)
 
