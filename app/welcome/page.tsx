@@ -47,8 +47,9 @@ export default function WelcomePage() {
 
         <h1 className={styles.welcomeTitle}>Welcome to RoleVerse</h1>
         <p className={styles.welcomeBody}>
-          RoleVerse is a solo-play tabletop RPG companion supporting D&amp;D 5th Edition, AD&amp;D
-          1st and 2nd Edition, Pathfinder 2E, and Dungeon Crawl Classics. Three specialized AI
+          RoleVerse is a solo-play tabletop RPG companion supporting AD&amp;D 1st and 2nd Edition,
+          D&amp;D 3.5, 4th Edition and 5th Edition (2014 and 2024), Pathfinder 2E, Dungeon Crawl
+          Classics, The One Ring 2nd Edition, Cyberpunk 2020, and Fallout 2d20. Three specialized AI
           agents — a Game Master, a Rules Arbiter, and a Lore Keeper — work together to run your
           campaign, grounded in official rules content and the modules you upload. If you&apos;d
           rather play without any AI assistance at all, every campaign can also be switched to a
