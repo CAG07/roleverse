@@ -65,7 +65,7 @@ RoleVerse isn't a virtual tabletop and it doesn't replace one. It works alongsid
 | **Frontend**   | Next.js 16 + React 19                        |
 | **Backend**    | Next.js API Routes (serverless)              |
 | **Database**   | Supabase (PostgreSQL + pgvector)             |
-| **Auth**       | Google sign-in                               |
+| **Auth**       | Google                               |
 | **AI Agents**  | Anthropic Claude                             |
 | **Embeddings** | Voyage AI voyage-3-lite                      |
 | **Hosting**    | Vercel                                       |
