@@ -47,6 +47,8 @@ Respond with ONLY a JSON array (no markdown fences, no commentary), one entry pe
 
 const TRANSCRIBE_PROMPT = `The images above are one page from a tabletop RPG module PDF: the full page, then four zoomed, overlapping tiles of the same page for reading small numbers and symbols. A page may hold MORE THAN ONE map (for example two dungeon levels side by side). Treat each map separately: room numbers often repeat between maps and must never be mixed.
 
+Directions: north is the top of the page unless the map prints a compass rose pointing elsewhere.
+
 Use the map's printed legend, if there is one, to identify doors, secret doors, stairs, trap doors, portcullises and similar symbols.
 
 Respond with ONLY one JSON object (no markdown fences, no commentary) matching exactly this shape:

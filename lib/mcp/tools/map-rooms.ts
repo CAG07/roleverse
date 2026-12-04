@@ -36,6 +36,8 @@ export interface MapPosition {
   fileName: string;
   pageNumber: number;
   updatedAt: string;
+  /** True when the party is in an unnumbered spot (entrance, corridor) beside this room, not inside it. */
+  beside?: boolean;
 }
 
 interface MapRow {
@@ -186,7 +188,7 @@ export async function getMapPosition(campaignId: string): Promise<MapPosition | 
   return value && typeof value.mapLabel === 'string' && typeof value.roomKey === 'string' ? value : null;
 }
 
-export async function saveMapPosition(campaignId: string, room: MapRoomRecord): Promise<void> {
+export async function saveMapPosition(campaignId: string, room: MapRoomRecord, beside = false): Promise<void> {
   const supabase = await createClient();
   const position: MapPosition = {
     mapLabel: room.mapLabel,
@@ -194,6 +196,7 @@ export async function saveMapPosition(campaignId: string, room: MapRoomRecord): 
     fileName: room.fileName,
     pageNumber: room.pageNumber,
     updatedAt: new Date().toISOString(),
+    ...(beside ? { beside: true } : {}),
   };
   const { error } = await supabase
     .from('campaigns')
@@ -218,9 +221,15 @@ export function formatKnownMaps(maps: CampaignMap[]): string {
   return maps.map((m) => `- ${m.mapLabel}: rooms ${m.roomKeys.join(', ')}`).join('\n');
 }
 
-/** The party's current room and the rooms it connects to, for the prompt. */
-export function formatPosition(room: MapRoomRecord, neighbors: MapRoomRecord[]): string {
-  const lines = [`The party is in Room ${room.roomKey} on ${room.mapLabel}.`, '', room.content];
+/**
+ * The party's current room (or the room they are beside, in an unnumbered
+ * entrance or corridor) and the rooms it connects to, for the prompt.
+ */
+export function formatPosition(room: MapRoomRecord, neighbors: MapRoomRecord[], beside = false): string {
+  const where = beside
+    ? `The party is in an unnumbered spot (an entrance, corridor or junction) beside Room ${room.roomKey} on ${room.mapLabel}, not inside the room. The map picture shows exactly where.`
+    : `The party is in Room ${room.roomKey} on ${room.mapLabel}.`;
+  const lines = [where, '', room.content];
   if (neighbors.length > 0) {
     lines.push('', 'Connected rooms on the same map:', '', neighbors.map((n) => n.content).join('\n\n'));
   }
@@ -284,7 +293,7 @@ export async function fetchMapContext(campaignId: string, userId: string): Promi
 
     return {
       knownMaps: formatKnownMaps(maps),
-      currentPosition: found ? formatPosition(found.room, found.neighbors) : '',
+      currentPosition: found ? formatPosition(found.room, found.neighbors, position?.beside === true) : '',
       currentView:
         found && view ? { mapLabel: found.room.mapLabel, roomKey: found.room.roomKey, view } : null,
     };
