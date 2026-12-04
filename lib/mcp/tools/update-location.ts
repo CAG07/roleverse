@@ -55,11 +55,15 @@ export interface UpdateLocationInput {
   room_key?: string;
   /** True only when the party actually took stairs or another way to a different map (level). */
   level_change?: boolean;
+  /** True when the party is in an unnumbered spot (entrance, corridor, junction) beside room_key. */
+  beside_room?: boolean;
 }
 
 export interface MapRoomResult {
   mapLabel: string;
   roomKey: string;
+  /** True when the party is beside this room in an unnumbered spot, not inside it. */
+  besideRoom?: boolean;
   room: string;
   connectedRooms: string[];
 }
@@ -143,11 +147,14 @@ export async function executeUpdateLocation(
         'to that level, call updateLocation again with level_change: true. Otherwise pass the room on ' +
         `${current!.mapLabel} (or leave map_label out). The party position was not changed.`;
     } else {
-      await saveMapPosition(context.campaignId, found.room);
+      const beside = input.beside_room === true;
+      if (beside) await saveMapPosition(context.campaignId, found.room, true, locationLabel);
+      else await saveMapPosition(context.campaignId, found.room, false);
       mapRoomRecord = found.room;
       mapRoom = {
         mapLabel: found.room.mapLabel,
         roomKey: found.room.roomKey,
+        ...(beside ? { besideRoom: true } : {}),
         room: found.room.content,
         connectedRooms: found.neighbors.map((n) => n.content),
       };
@@ -163,8 +170,10 @@ export async function executeUpdateLocation(
   }
 
   // An exact room match searches the module text for that room's keyed
-  // description; otherwise the GM's own label drives the search as before.
-  const query = mapRoom ? `${mapRoom.mapLabel} room ${mapRoom.roomKey}` : locationLabel;
+  // description (or, beside a room, the GM's own label for the spot);
+  // otherwise the GM's own label drives the search as before.
+  const query =
+    mapRoom && !mapRoom.besideRoom ? `${mapRoom.mapLabel} room ${mapRoom.roomKey}` : locationLabel;
   const results = await searchCampaignPriorityContent(query, {
     campaignId: context.campaignId,
     sourceTypes: ['user_pdf'],

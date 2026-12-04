@@ -56,5 +56,11 @@ describe('prompt formatting', () => {
       'The party is in Room 19 on Entrance Level (EL).\n\n## Entrance Level (EL) — Room 19\n\n' +
         'Connected rooms on the same map:\n\n## Entrance Level (EL) — Room 20'
     );
+    expect(formatPosition(room, [], true)).toContain(
+      'in an unnumbered spot (an entrance, corridor or junction) beside Room 19'
+    );
+    expect(formatPosition(room, [], true, 'corridor south of Room 19')).toContain(
+      'not inside the room: corridor south of Room 19.'
+    );
   });
 });

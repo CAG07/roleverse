@@ -48,7 +48,7 @@ describe('executeUpdateLocation level guard', () => {
     mapRooms.findMapRoom.mockResolvedValue({ room: entrance19, neighbors: [] });
     const result = await executeUpdateLocation({ location_label: 'room 19', room_key: '19' }, context);
     expect(mapRooms.findMapRoom).toHaveBeenCalledWith('camp-1', 'Entrance Level (EL)', '19', []);
-    expect(mapRooms.saveMapPosition).toHaveBeenCalledWith('camp-1', entrance19);
+    expect(mapRooms.saveMapPosition).toHaveBeenCalledWith('camp-1', entrance19, false);
     expect(result.mapRoom?.mapLabel).toBe('Entrance Level (EL)');
   });
 
@@ -69,7 +69,7 @@ describe('executeUpdateLocation level guard', () => {
       { location_label: 'top of the stairs', map_label: 'Upper Level (UL)', room_key: '19', level_change: true },
       context
     );
-    expect(mapRooms.saveMapPosition).toHaveBeenCalledWith('camp-1', upper19);
+    expect(mapRooms.saveMapPosition).toHaveBeenCalledWith('camp-1', upper19, false);
     expect(result.mapRoom?.mapLabel).toBe('Upper Level (UL)');
   });
 
@@ -87,5 +87,18 @@ describe('executeUpdateLocation level guard', () => {
     const result = await executeUpdateLocation({ location_label: 'room 19', room_key: '19' }, context);
     expect(mapRooms.findMapRoom).not.toHaveBeenCalled();
     expect(result.note).toContain('needs a map_label');
+  });
+});
+
+describe('executeUpdateLocation beside a room', () => {
+  it('saves an unnumbered spot beside a room and says so', async () => {
+    mapRooms.findMapRoom.mockResolvedValue({ room: entrance19, neighbors: [] });
+    const result = await executeUpdateLocation(
+      { location_label: 'corridor outside room 19', room_key: '19', beside_room: true },
+      context
+    );
+    expect(mapRooms.saveMapPosition).toHaveBeenCalledWith('camp-1', entrance19, true, 'corridor outside room 19');
+    expect(mapRooms.clearMapPosition).not.toHaveBeenCalled();
+    expect(result.mapRoom?.besideRoom).toBe(true);
   });
 });

@@ -63,7 +63,7 @@ describe('prompt-injection framing', () => {
     expectFramingInSection(content, '## Module / Adventure');
     expectFramingInSection(content, "## Party's Current Position (Authoritative)");
     expectFramingInSection(content, '## Known Maps');
-    expectFramingInSection(content, '## Confirmed Map Layout (Authoritative)');
+    expectFramingInSection(content, '## Map Layout Reading');
     expectFramingInSection(content, '## Uploaded Module Reference');
     expectFramingInSection(content, '## Previously in this Campaign');
     expectFramingInSection(content, '## Established NPCs in this scene');

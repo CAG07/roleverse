@@ -21,7 +21,8 @@ function getRequiredModel(): string {
 }
 
 const MODEL = getRequiredModel();
-const MAX_TOKENS = 1024;
+/** Output limit, thinking included (current models think before answering). */
+const MAX_TOKENS = 8_000;
 
 /** Build the system prompt for the Rules Arbiter */
 function buildSystemPrompt(

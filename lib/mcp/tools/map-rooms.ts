@@ -36,6 +36,10 @@ export interface MapPosition {
   fileName: string;
   pageNumber: number;
   updatedAt: string;
+  /** True when the party is in an unnumbered spot (entrance, corridor) beside this room, not inside it. */
+  beside?: boolean;
+  /** The Game Master's own name for that spot ("corridor south of Room 14"), when beside. */
+  spot?: string;
 }
 
 interface MapRow {
@@ -186,7 +190,16 @@ export async function getMapPosition(campaignId: string): Promise<MapPosition | 
   return value && typeof value.mapLabel === 'string' && typeof value.roomKey === 'string' ? value : null;
 }
 
-export async function saveMapPosition(campaignId: string, room: MapRoomRecord): Promise<void> {
+/** Longest saved spot name; the Game Master's labels are a few words. */
+const MAX_SPOT_CHARS = 200;
+
+export async function saveMapPosition(
+  campaignId: string,
+  room: MapRoomRecord,
+  beside = false,
+  spot?: string
+): Promise<void> {
+  const spotName = beside ? spot?.trim().slice(0, MAX_SPOT_CHARS) : undefined;
   const supabase = await createClient();
   const position: MapPosition = {
     mapLabel: room.mapLabel,
@@ -194,6 +207,8 @@ export async function saveMapPosition(campaignId: string, room: MapRoomRecord): 
     fileName: room.fileName,
     pageNumber: room.pageNumber,
     updatedAt: new Date().toISOString(),
+    ...(beside ? { beside: true } : {}),
+    ...(spotName ? { spot: spotName } : {}),
   };
   const { error } = await supabase
     .from('campaigns')
@@ -218,9 +233,22 @@ export function formatKnownMaps(maps: CampaignMap[]): string {
   return maps.map((m) => `- ${m.mapLabel}: rooms ${m.roomKeys.join(', ')}`).join('\n');
 }
 
-/** The party's current room and the rooms it connects to, for the prompt. */
-export function formatPosition(room: MapRoomRecord, neighbors: MapRoomRecord[]): string {
-  const lines = [`The party is in Room ${room.roomKey} on ${room.mapLabel}.`, '', room.content];
+/**
+ * The party's current room (or the room they are beside, in an unnumbered
+ * entrance or corridor) and the rooms it connects to, for the prompt.
+ */
+export function formatPosition(
+  room: MapRoomRecord,
+  neighbors: MapRoomRecord[],
+  beside = false,
+  spot?: string
+): string {
+  const where = beside
+    ? `The party is in an unnumbered spot (an entrance, corridor or junction) beside Room ${room.roomKey} on ` +
+      `${room.mapLabel}, not inside the room${spot ? `: ${spot}` : ''}. Find that spot on the map picture ` +
+      'around the room; the picture does not mark it.'
+    : `The party is in Room ${room.roomKey} on ${room.mapLabel}.`;
+  const lines = [where, '', room.content];
   if (neighbors.length > 0) {
     lines.push('', 'Connected rooms on the same map:', '', neighbors.map((n) => n.content).join('\n\n'));
   }
@@ -246,6 +274,69 @@ export async function pageMapView(
 ): Promise<MapView | null> {
   const supabase = await createClient();
   return loadMapView(supabase, mapImagePath(userId, campaignId, fileName, pageNumber), null);
+}
+
+export interface MapRegionView {
+  mapLabel: string;
+  /** The rooms the view was asked to hold that were found on the map. */
+  roomKeys: string[];
+  /** Asked-for rooms that aren't on the map, or whose place on the page the scan didn't record. */
+  missing: string[];
+  view: MapView;
+}
+
+/**
+ * A view of part of a map for the Game Master's viewMap tool: the area holding
+ * the given rooms, or the whole map when no rooms are given (or none of them
+ * have a recorded place). The map is the requested label, or the map the
+ * party is on. Returns a note instead when the map can't be identified or has
+ * no saved image.
+ */
+export async function regionMapView(
+  userId: string,
+  campaignId: string,
+  requestedMap: string | undefined,
+  roomKeys: string[]
+): Promise<MapRegionView | { note: string }> {
+  const maps = await listCampaignMaps(campaignId);
+  const known = maps.map((m) => m.mapLabel).join('; ') || 'none';
+  let map: CampaignMap | undefined;
+  if (requestedMap?.trim()) {
+    const label = matchMapLabel(requestedMap, maps.map((m) => m.mapLabel));
+    map = label ? maps.find((m) => m.mapLabel === label) : undefined;
+    if (!map) return { note: `No map matches "${requestedMap}". Known maps: ${known}.` };
+  } else {
+    const position = await getMapPosition(campaignId);
+    map = position
+      ? maps.find(
+          (m) =>
+            m.fileName === position.fileName &&
+            m.pageNumber === position.pageNumber &&
+            m.mapLabel === position.mapLabel
+        )
+      : undefined;
+    if (!map) return { note: `The party has no saved map position; pass map_label. Known maps: ${known}.` };
+  }
+
+  const rooms = roomKeys.length > 0 ? await fetchRoomsOnMap(campaignId, map) : [];
+  const found: MapRoomRecord[] = [];
+  const missing: string[] = [];
+  for (const key of roomKeys) {
+    const room = rooms.find((r) => normalizeRoomKey(r.roomKey) === normalizeRoomKey(key));
+    if (room?.position) found.push(room);
+    else missing.push(key);
+  }
+
+  const supabase = await createClient();
+  const view = await loadMapView(
+    supabase,
+    mapImagePath(userId, campaignId, map.fileName, map.pageNumber),
+    // Any requested room without a recorded place gets the full page, so it
+    // can't fall outside a crop around the others.
+    found.length > 0 && missing.length === 0 ? found.map((r) => r.position!) : null
+  );
+  if (!view) return { note: `${map.mapLabel} has no saved map image. Re-scan maps on the module to add it.` };
+  return { mapLabel: map.mapLabel, roomKeys: found.map((r) => r.roomKey), missing, view };
 }
 
 export interface MapContext {
@@ -284,7 +375,7 @@ export async function fetchMapContext(campaignId: string, userId: string): Promi
 
     return {
       knownMaps: formatKnownMaps(maps),
-      currentPosition: found ? formatPosition(found.room, found.neighbors) : '',
+      currentPosition: found ? formatPosition(found.room, found.neighbors, position?.beside === true, position?.spot) : '',
       currentView:
         found && view ? { mapLabel: found.room.mapLabel, roomKey: found.room.roomKey, view } : null,
     };

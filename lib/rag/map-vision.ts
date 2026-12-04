@@ -14,7 +14,7 @@
 //    comes back separately and room numbers are never merged across maps.
 //
 // Runs once per upload, never per turn. The Game Master treats the result as
-// authoritative (see the "Confirmed Map Layout" prompt block in
+// authoritative (see the "Map Layout Reading" prompt block in
 // lib/mcp/agents/game-master.ts), so reading uses the vision model rather
 // than Haiku despite the higher per-call cost.
 
@@ -36,9 +36,10 @@ const CLASSIFY_BATCH_SIZE = 20;
 const CLASSIFY_ATTEMPTS = 2;
 const CLASSIFY_MAX_TOKENS = 2000;
 
-/** Large enough for a 60-room level with exits; the old 1,024 cap cut off any
- * map past roughly 15 rooms, and a cut-off answer can't be parsed at all. */
-const TRANSCRIBE_MAX_TOKENS = 16000;
+/** Room for the model's thinking plus a 60-room level with exits and corridor
+ * routes; a cut-off answer can't be parsed at all. Thinking counts toward
+ * this on current models, so it is far above the answer's own size. */
+const TRANSCRIBE_MAX_TOKENS = 48_000;
 
 const CLASSIFY_PROMPT = `These are thumbnails of pages from a tabletop RPG module PDF, each preceded by its page number. For each page, decide whether it contains a map or floorplan of a dungeon, building, or area with keyed locations (numbered or lettered rooms or areas). Cover art, character or monster illustrations, decorative pages, and text-only pages are not maps, even if they show a small decorative sketch.
 
@@ -46,6 +47,8 @@ Respond with ONLY a JSON array (no markdown fences, no commentary), one entry pe
 [{"page": number, "is_map": boolean}]`;
 
 const TRANSCRIBE_PROMPT = `The images above are one page from a tabletop RPG module PDF: the full page, then four zoomed, overlapping tiles of the same page for reading small numbers and symbols. A page may hold MORE THAN ONE map (for example two dungeon levels side by side). Treat each map separately: room numbers often repeat between maps and must never be mixed.
+
+Directions: north is the top of the page unless the map prints a compass rose pointing elsewhere.
 
 Use the map's printed legend, if there is one, to identify doors, secret doors, stairs, trap doors, portcullises and similar symbols.
 
@@ -65,7 +68,8 @@ Respond with ONLY one JSON object (no markdown fences, no commentary) matching e
               "to": string,                // an adjacent room key on THIS map, or "corridor" / "outside"
               "via": string,               // one of: open, door, double door, secret door, false door, portcullis, archway, curtain, stairs up, stairs down, trap door, other
               "direction": string | null,  // compass direction from this room, e.g. "north", "southeast"
-              "to_level": string | null    // only when this exit leads to ANOTHER map, e.g. "Upper Level (UL)"
+              "to_level": string | null,   // only when this exit leads to ANOTHER map, e.g. "Upper Level (UL)"
+              "reaches": string[]          // only for "corridor" exits: the room keys on THIS map that the corridor and its branches lead to, nearest first; [] otherwise
             }
           ]
         }
@@ -79,7 +83,7 @@ Respond with ONLY one JSON object (no markdown fences, no commentary) matching e
 Rules:
 - Include every numbered or lettered location you can see, even if you are unsure of its exits.
 - Check every wall of every room for a door or opening, including the wall a corridor runs along; a missed door makes the room unreachable in play.
-- Only list an exit you can actually see on the map. When a room opens onto an unnumbered corridor, use "corridor" and name in its notes which rooms that corridor reaches, if visible.
+- Only list an exit you can actually see on the map. When a room opens onto an unnumbered corridor, use "corridor" and follow that corridor on the map: along every branch, to every door, junction and dead end. List in "reaches" each room it leads to, nearest first, stopping at each room (do not continue through rooms). In the room's notes, say which way the corridor runs and where it turns or branches (for example "the east exit opens on an east-west corridor; a branch runs north past room 6, and the corridor ends at room 15").
 - Give every room a position, measured on the full page image (not a tile), even if approximate.
 - Do not guess. If a number is hard to read, give your best reading followed by "?" (for example "2?").
 - If the page holds no map, respond {"maps": []}.`;
@@ -89,6 +93,8 @@ export interface MapExit {
   via: string;
   direction: string | null;
   toLevel: string | null;
+  /** For a corridor exit: the rooms on this map the corridor leads to, nearest first. */
+  reaches: string[];
 }
 
 export interface MapRoom {
@@ -190,6 +196,7 @@ export async function classifyMapPages(thumbnails: PageImage[]): Promise<number[
         const response = await client.messages.create({
           model,
           max_tokens: CLASSIFY_MAX_TOKENS,
+          thinking: { type: 'disabled' },
           messages: [{ role: 'user', content }],
         });
         for (const page of parseMapPageClassification(textOf(response))) {
@@ -235,6 +242,7 @@ export function parseMapTranscription(text: string, pageNumber: number): MapTran
             via: asString(exit.via) ?? 'open',
             direction: asString(exit.direction),
             toLevel: asString(exit.to_level),
+            reaches: asStringList(exit.reaches).filter((reached) => reached !== key),
           },
         ];
       });
@@ -271,11 +279,16 @@ export async function transcribeMapPage(images: MapPageImages): Promise<MapPageR
       { type: 'text', text: TRANSCRIBE_PROMPT },
     ];
 
-    const response = await getClient().messages.create({
-      model: getRequiredEnv('ANTHROPIC_VISION_MODEL'),
-      max_tokens: TRANSCRIBE_MAX_TOKENS,
-      messages: [{ role: 'user', content }],
-    });
+    // Streamed: a request this large must stream. High effort, since the
+    // Game Master relies on this reading for every room and corridor.
+    const response = await getClient()
+      .messages.stream({
+        model: getRequiredEnv('ANTHROPIC_VISION_MODEL'),
+        max_tokens: TRANSCRIBE_MAX_TOKENS,
+        output_config: { effort: 'high' },
+        messages: [{ role: 'user', content }],
+      })
+      .finalMessage();
 
     const truncated = response.stop_reason === 'max_tokens';
     if (truncated) {
@@ -299,7 +312,9 @@ export async function transcribeMapPage(images: MapPageImages): Promise<MapPageR
 function formatExit(exit: MapExit): string {
   const target = exit.toLevel ? `${exit.to} on ${exit.toLevel}` : exit.to === 'corridor' || exit.to === 'outside' ? exit.to : `room ${exit.to}`;
   const direction = exit.direction ? `${exit.direction}, ` : '';
-  return `${direction}${exit.via} to ${target}`;
+  const reaches =
+    exit.reaches.length > 0 ? ` leading to room${exit.reaches.length > 1 ? 's' : ''} ${exit.reaches.join(', ')}` : '';
+  return `${direction}${exit.via} to ${target}${reaches}`;
 }
 
 /**

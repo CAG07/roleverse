@@ -3,9 +3,10 @@
 // The party's place on the uploaded module's maps (campaigns.current_map_position),
 // shown under Party Status so a wrong level or room is easy to spot. The Game
 // Master sets it when the party moves (lib/mcp/tools/update-location.ts); the
-// player can correct it here by picking the map and room, and the Game Master
-// follows the saved position from its next reply. Hidden for campaigns whose
-// uploads have no maps.
+// player can correct it here by picking the map and room (and whether the party
+// is inside the room or beside it, in an entrance or corridor), and the Game
+// Master follows the saved position from its next reply. Hidden for campaigns
+// whose uploads have no maps.
 
 import { useEffect, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
@@ -23,6 +24,16 @@ interface SavedPosition {
   roomKey: string;
   fileName: string;
   pageNumber: number;
+  /** In an unnumbered spot (entrance, corridor, junction) beside the room, not inside it. */
+  beside?: boolean;
+  /** The Game Master's name for that spot, e.g. "corridor south of Room 14". */
+  spot?: string;
+}
+
+function describePosition(position: SavedPosition): string {
+  if (!position.beside) return `${position.mapLabel} · Room ${position.roomKey}`;
+  const spot = position.spot ? ` (${position.spot})` : '';
+  return `${position.mapLabel} · Beside Room ${position.roomKey}${spot}`;
 }
 
 interface MapLocationProps {
@@ -41,6 +52,7 @@ export default function MapLocation({ campaignId, refreshKey }: MapLocationProps
   const [editing, setEditing] = useState(false);
   const [draftMap, setDraftMap] = useState('');
   const [draftRoom, setDraftRoom] = useState('');
+  const [draftBeside, setDraftBeside] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -91,6 +103,7 @@ export default function MapLocation({ campaignId, refreshKey }: MapLocationProps
     const map = current ?? maps[0];
     setDraftMap(mapId(map));
     setDraftRoom(current ? position!.roomKey : (map.roomKeys[0] ?? ''));
+    setDraftBeside(current ? position!.beside === true : false);
     setError('');
     setEditing(true);
   };
@@ -114,13 +127,32 @@ export default function MapLocation({ campaignId, refreshKey }: MapLocationProps
 
   const selectedMap = maps.find((m) => mapId(m) === draftMap);
 
+  // Saving the same spot unchanged keeps the Game Master's name for it; any
+  // change drops the name, since it would no longer describe where the party is.
+  const draftPosition = (map: KnownMap): SavedPosition => {
+    const unchanged =
+      !!position &&
+      mapId(position) === mapId(map) &&
+      position.roomKey === draftRoom &&
+      position.beside === true &&
+      draftBeside;
+    return {
+      mapLabel: map.mapLabel,
+      roomKey: draftRoom,
+      fileName: map.fileName,
+      pageNumber: map.pageNumber,
+      ...(draftBeside ? { beside: true } : {}),
+      ...(unchanged && position?.spot ? { spot: position.spot } : {}),
+    };
+  };
+
   return (
     <div className={styles.mapLocation}>
       <div className={styles.sectionLabel}>Location</div>
       {!editing ? (
         <div className={styles.summaryRow}>
           <span className={styles.summary}>
-            {position ? `${position.mapLabel} · Room ${position.roomKey}` : 'Not in a mapped room'}
+            {position ? describePosition(position) : 'Not in a mapped room'}
           </span>
           <button type="button" className={styles.btnChange} onClick={startEditing}>
             Change
@@ -156,20 +188,16 @@ export default function MapLocation({ campaignId, refreshKey }: MapLocationProps
               ))}
             </select>
           </label>
+          <label className={styles.checkField}>
+            <input type="checkbox" checked={draftBeside} onChange={(e) => setDraftBeside(e.target.checked)} />
+            <span>Beside the room (an entrance or corridor), not inside it</span>
+          </label>
           <div className={styles.actions}>
             <button
               type="button"
               className={styles.btnSave}
               disabled={saving || !selectedMap || !draftRoom}
-              onClick={() =>
-                selectedMap &&
-                void save({
-                  mapLabel: selectedMap.mapLabel,
-                  roomKey: draftRoom,
-                  fileName: selectedMap.fileName,
-                  pageNumber: selectedMap.pageNumber,
-                })
-              }
+              onClick={() => selectedMap && void save(draftPosition(selectedMap))}
             >
               Save
             </button>
