@@ -97,7 +97,7 @@ describe('executeUpdateLocation beside a room', () => {
       { location_label: 'corridor outside room 19', room_key: '19', beside_room: true },
       context
     );
-    expect(mapRooms.saveMapPosition).toHaveBeenCalledWith('camp-1', entrance19, true);
+    expect(mapRooms.saveMapPosition).toHaveBeenCalledWith('camp-1', entrance19, true, 'corridor outside room 19');
     expect(mapRooms.clearMapPosition).not.toHaveBeenCalled();
     expect(result.mapRoom?.besideRoom).toBe(true);
   });

@@ -38,6 +38,8 @@ export interface MapPosition {
   updatedAt: string;
   /** True when the party is in an unnumbered spot (entrance, corridor) beside this room, not inside it. */
   beside?: boolean;
+  /** The Game Master's own name for that spot ("corridor south of Room 14"), when beside. */
+  spot?: string;
 }
 
 interface MapRow {
@@ -188,7 +190,16 @@ export async function getMapPosition(campaignId: string): Promise<MapPosition | 
   return value && typeof value.mapLabel === 'string' && typeof value.roomKey === 'string' ? value : null;
 }
 
-export async function saveMapPosition(campaignId: string, room: MapRoomRecord, beside = false): Promise<void> {
+/** Longest saved spot name; the Game Master's labels are a few words. */
+const MAX_SPOT_CHARS = 200;
+
+export async function saveMapPosition(
+  campaignId: string,
+  room: MapRoomRecord,
+  beside = false,
+  spot?: string
+): Promise<void> {
+  const spotName = beside ? spot?.trim().slice(0, MAX_SPOT_CHARS) : undefined;
   const supabase = await createClient();
   const position: MapPosition = {
     mapLabel: room.mapLabel,
@@ -197,6 +208,7 @@ export async function saveMapPosition(campaignId: string, room: MapRoomRecord, b
     pageNumber: room.pageNumber,
     updatedAt: new Date().toISOString(),
     ...(beside ? { beside: true } : {}),
+    ...(spotName ? { spot: spotName } : {}),
   };
   const { error } = await supabase
     .from('campaigns')
@@ -225,9 +237,16 @@ export function formatKnownMaps(maps: CampaignMap[]): string {
  * The party's current room (or the room they are beside, in an unnumbered
  * entrance or corridor) and the rooms it connects to, for the prompt.
  */
-export function formatPosition(room: MapRoomRecord, neighbors: MapRoomRecord[], beside = false): string {
+export function formatPosition(
+  room: MapRoomRecord,
+  neighbors: MapRoomRecord[],
+  beside = false,
+  spot?: string
+): string {
   const where = beside
-    ? `The party is in an unnumbered spot (an entrance, corridor or junction) beside Room ${room.roomKey} on ${room.mapLabel}, not inside the room. The map picture shows exactly where.`
+    ? `The party is in an unnumbered spot (an entrance, corridor or junction) beside Room ${room.roomKey} on ` +
+      `${room.mapLabel}, not inside the room${spot ? `: ${spot}` : ''}. Find that spot on the map picture ` +
+      'around the room; the picture does not mark it.'
     : `The party is in Room ${room.roomKey} on ${room.mapLabel}.`;
   const lines = [where, '', room.content];
   if (neighbors.length > 0) {
@@ -312,7 +331,9 @@ export async function regionMapView(
   const view = await loadMapView(
     supabase,
     mapImagePath(userId, campaignId, map.fileName, map.pageNumber),
-    found.length > 0 ? found.map((r) => r.position!) : null
+    // Any requested room without a recorded place gets the full page, so it
+    // can't fall outside a crop around the others.
+    found.length > 0 && missing.length === 0 ? found.map((r) => r.position!) : null
   );
   if (!view) return { note: `${map.mapLabel} has no saved map image. Re-scan maps on the module to add it.` };
   return { mapLabel: map.mapLabel, roomKeys: found.map((r) => r.roomKey), missing, view };
@@ -354,7 +375,7 @@ export async function fetchMapContext(campaignId: string, userId: string): Promi
 
     return {
       knownMaps: formatKnownMaps(maps),
-      currentPosition: found ? formatPosition(found.room, found.neighbors, position?.beside === true) : '',
+      currentPosition: found ? formatPosition(found.room, found.neighbors, position?.beside === true, position?.spot) : '',
       currentView:
         found && view ? { mapLabel: found.room.mapLabel, roomKey: found.room.roomKey, view } : null,
     };

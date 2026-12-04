@@ -148,7 +148,8 @@ export async function executeUpdateLocation(
         `${current!.mapLabel} (or leave map_label out). The party position was not changed.`;
     } else {
       const beside = input.beside_room === true;
-      await saveMapPosition(context.campaignId, found.room, beside);
+      if (beside) await saveMapPosition(context.campaignId, found.room, true, locationLabel);
+      else await saveMapPosition(context.campaignId, found.room, false);
       mapRoomRecord = found.room;
       mapRoom = {
         mapLabel: found.room.mapLabel,

@@ -59,5 +59,8 @@ describe('prompt formatting', () => {
     expect(formatPosition(room, [], true)).toContain(
       'in an unnumbered spot (an entrance, corridor or junction) beside Room 19'
     );
+    expect(formatPosition(room, [], true, 'corridor south of Room 19')).toContain(
+      'not inside the room: corridor south of Room 19.'
+    );
   });
 });

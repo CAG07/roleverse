@@ -49,6 +49,8 @@ const MAX_TOKENS = 16_000;
 /** High effort: reading a printed map and keeping directions right is worth
  * the extra thinking. */
 const OUTPUT_CONFIG = { effort: 'high' } as const;
+/** Map view captions: the map's own compass wins over the north-up default. */
+const NORTH_RULE = 'North is the top unless the map prints a compass pointing elsewhere.';
 const MAX_FACTS_IN_PROMPT = 5;
 
 // ---------------------------------------------------------------------------
@@ -856,7 +858,7 @@ function userTurnContent(
       type: 'text',
       text:
         `[Map view: the printed module map around the party's position at or beside Room ${currentView.roomKey} on ` +
-        `${currentView.mapLabel} (north is the top). Reference only, not part of the player's message.]`,
+        `${currentView.mapLabel}. ${NORTH_RULE} Reference only, not part of the player's message.]`,
     },
     imageBlockFrom(currentView.view),
     { type: 'text', text: message },
@@ -910,7 +912,7 @@ async function executeToolBlock(
                 type: 'text',
                 text:
                   `Map view: the printed module map around Room ${mapRoomRecord!.roomKey} on ${mapRoomRecord!.mapLabel}` +
-                  `${input.beside_room === true ? ', beside which the party stands' : ''}. North is the top of the map.`,
+                  `${input.beside_room === true ? ', beside which the party stands' : ''}. ${NORTH_RULE}`,
               },
               imageBlockFrom(view),
             ]
@@ -974,8 +976,11 @@ async function executeToolBlock(
       if ('note' in result) {
         return { type: 'tool_result', tool_use_id: block.id, content: result.note };
       }
+      // Any room without a recorded place gets the whole map, so it can't fall outside the view.
       const area =
-        result.roomKeys.length > 0 ? `the area around rooms ${result.roomKeys.join(', ')}` : 'the whole map';
+        result.roomKeys.length > 0 && result.missing.length === 0
+          ? `the area around rooms ${result.roomKeys.join(', ')}`
+          : 'the whole map';
       const missing =
         result.missing.length > 0
           ? ` Rooms ${result.missing.join(', ')} have no recorded place on the map, so find them by their printed numbers.`
@@ -986,7 +991,7 @@ async function executeToolBlock(
         content: [
           {
             type: 'text',
-            text: `Map view: ${area} on ${result.mapLabel}, as printed. North is the top.${missing}`,
+            text: `Map view: ${area} on ${result.mapLabel}, as printed. ${NORTH_RULE}${missing}`,
           },
           imageBlockFrom(result.view),
         ],
