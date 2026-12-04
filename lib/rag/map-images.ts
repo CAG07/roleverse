@@ -19,10 +19,10 @@ import { MODULE_BUCKET } from '@/lib/campaigns/module-file-access';
 /** Share of the page's long edge that a room view covers, centred on the room.
  * Wide enough to show the rooms and corridors around it and to absorb an
  * approximate room position. */
-const ROOM_VIEW_SHARE = 0.4;
+const ROOM_VIEW_SHARE = 0.5;
 
-/** Long edge of a room view sent to the Game Master — about 2,600 visual tokens. */
-const ROOM_VIEW_LONG_EDGE = 1400;
+/** Long edge of a room view sent to the Game Master — about 3,400 visual tokens. */
+const ROOM_VIEW_LONG_EDGE = 1600;
 
 /** Long edge of a whole-page view, used when the room's position isn't known. */
 const PAGE_VIEW_LONG_EDGE = 2000;

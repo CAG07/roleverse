@@ -129,7 +129,11 @@ export async function indexMapPage(ctx: MapPageContext, pageNumber: number): Pro
           ...base,
           roomKey: room.key,
           ...(room.position ? { position: room.position } : {}),
-          connectsTo: [...new Set(room.exits.filter((e) => !e.toLevel).map((e) => e.to))],
+          // Rooms reached along a corridor count as connected, so the Game
+          // Master sees where a corridor exit actually leads.
+          connectsTo: [
+            ...new Set(room.exits.filter((e) => !e.toLevel).flatMap((e) => [e.to, ...e.reaches])),
+          ].filter((key) => key !== 'corridor' && key !== 'outside'),
         },
       });
     }

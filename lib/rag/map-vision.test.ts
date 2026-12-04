@@ -45,6 +45,7 @@ describe('parseMapTranscription', () => {
       via: 'stairs down',
       direction: null,
       toLevel: 'Entrance Level (EL)',
+      reaches: [],
     });
     expect(maps.every((m) => m.pageNumber === 2)).toBe(true);
   });
@@ -102,6 +103,7 @@ describe('map chunk formatting', () => {
               exits: [
                 { to: '20', via: 'door', direction: 'south', to_level: null },
                 { to: 'corridor', via: 'open', direction: 'west', to_level: null },
+                { to: 'corridor', via: 'open', direction: 'east', to_level: null, reaches: ['15', '19', '22'] },
               ],
             },
           ],
@@ -114,8 +116,13 @@ describe('map chunk formatting', () => {
 
   it('labels each room chunk with its map and lists exits', () => {
     expect(formatMapRoomMarkdown(map, map.rooms[0])).toBe(
-      '## Entrance Level (EL) — Room 19\n\nCorridor intersection.\nExits: south, door to room 20; west, open to corridor'
+      '## Entrance Level (EL) — Room 19\n\nCorridor intersection.\nExits: south, door to room 20; west, open to corridor; east, open to corridor leading to rooms 15, 22'
     );
+  });
+
+  it("keeps where a corridor leads, without the room's own key", () => {
+    expect(map.rooms[0].exits[2].reaches).toEqual(['15', '22']);
+    expect(map.rooms[0].exits[0].reaches).toEqual([]);
   });
 
   it('lists rooms and links to other maps in the overview', () => {

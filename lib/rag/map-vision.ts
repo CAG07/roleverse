@@ -65,7 +65,8 @@ Respond with ONLY one JSON object (no markdown fences, no commentary) matching e
               "to": string,                // an adjacent room key on THIS map, or "corridor" / "outside"
               "via": string,               // one of: open, door, double door, secret door, false door, portcullis, archway, curtain, stairs up, stairs down, trap door, other
               "direction": string | null,  // compass direction from this room, e.g. "north", "southeast"
-              "to_level": string | null    // only when this exit leads to ANOTHER map, e.g. "Upper Level (UL)"
+              "to_level": string | null,   // only when this exit leads to ANOTHER map, e.g. "Upper Level (UL)"
+              "reaches": string[]          // only for "corridor" exits: the room keys on THIS map that the corridor and its branches lead to, nearest first; [] otherwise
             }
           ]
         }
@@ -79,7 +80,7 @@ Respond with ONLY one JSON object (no markdown fences, no commentary) matching e
 Rules:
 - Include every numbered or lettered location you can see, even if you are unsure of its exits.
 - Check every wall of every room for a door or opening, including the wall a corridor runs along; a missed door makes the room unreachable in play.
-- Only list an exit you can actually see on the map. When a room opens onto an unnumbered corridor, use "corridor" and name in its notes which rooms that corridor reaches, if visible.
+- Only list an exit you can actually see on the map. When a room opens onto an unnumbered corridor, use "corridor" and follow that corridor on the map: along every branch, to every door, junction and dead end. List in "reaches" each room it leads to, nearest first, stopping at each room (do not continue through rooms). In the room's notes, say which way the corridor runs and where it turns or branches (for example "the east exit opens on an east-west corridor; a branch runs north past room 6, and the corridor ends at room 15").
 - Give every room a position, measured on the full page image (not a tile), even if approximate.
 - Do not guess. If a number is hard to read, give your best reading followed by "?" (for example "2?").
 - If the page holds no map, respond {"maps": []}.`;
@@ -89,6 +90,8 @@ export interface MapExit {
   via: string;
   direction: string | null;
   toLevel: string | null;
+  /** For a corridor exit: the rooms on this map the corridor leads to, nearest first. */
+  reaches: string[];
 }
 
 export interface MapRoom {
@@ -235,6 +238,7 @@ export function parseMapTranscription(text: string, pageNumber: number): MapTran
             via: asString(exit.via) ?? 'open',
             direction: asString(exit.direction),
             toLevel: asString(exit.to_level),
+            reaches: asStringList(exit.reaches).filter((reached) => reached !== key),
           },
         ];
       });
@@ -299,7 +303,9 @@ export async function transcribeMapPage(images: MapPageImages): Promise<MapPageR
 function formatExit(exit: MapExit): string {
   const target = exit.toLevel ? `${exit.to} on ${exit.toLevel}` : exit.to === 'corridor' || exit.to === 'outside' ? exit.to : `room ${exit.to}`;
   const direction = exit.direction ? `${exit.direction}, ` : '';
-  return `${direction}${exit.via} to ${target}`;
+  const reaches =
+    exit.reaches.length > 0 ? ` leading to room${exit.reaches.length > 1 ? 's' : ''} ${exit.reaches.join(', ')}` : '';
+  return `${direction}${exit.via} to ${target}${reaches}`;
 }
 
 /**
