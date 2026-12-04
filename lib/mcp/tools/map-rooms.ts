@@ -257,6 +257,67 @@ export async function pageMapView(
   return loadMapView(supabase, mapImagePath(userId, campaignId, fileName, pageNumber), null);
 }
 
+export interface MapRegionView {
+  mapLabel: string;
+  /** The rooms the view was asked to hold that were found on the map. */
+  roomKeys: string[];
+  /** Asked-for rooms that aren't on the map, or whose place on the page the scan didn't record. */
+  missing: string[];
+  view: MapView;
+}
+
+/**
+ * A view of part of a map for the Game Master's viewMap tool: the area holding
+ * the given rooms, or the whole map when no rooms are given (or none of them
+ * have a recorded place). The map is the requested label, or the map the
+ * party is on. Returns a note instead when the map can't be identified or has
+ * no saved image.
+ */
+export async function regionMapView(
+  userId: string,
+  campaignId: string,
+  requestedMap: string | undefined,
+  roomKeys: string[]
+): Promise<MapRegionView | { note: string }> {
+  const maps = await listCampaignMaps(campaignId);
+  const known = maps.map((m) => m.mapLabel).join('; ') || 'none';
+  let map: CampaignMap | undefined;
+  if (requestedMap?.trim()) {
+    const label = matchMapLabel(requestedMap, maps.map((m) => m.mapLabel));
+    map = label ? maps.find((m) => m.mapLabel === label) : undefined;
+    if (!map) return { note: `No map matches "${requestedMap}". Known maps: ${known}.` };
+  } else {
+    const position = await getMapPosition(campaignId);
+    map = position
+      ? maps.find(
+          (m) =>
+            m.fileName === position.fileName &&
+            m.pageNumber === position.pageNumber &&
+            m.mapLabel === position.mapLabel
+        )
+      : undefined;
+    if (!map) return { note: `The party has no saved map position; pass map_label. Known maps: ${known}.` };
+  }
+
+  const rooms = roomKeys.length > 0 ? await fetchRoomsOnMap(campaignId, map) : [];
+  const found: MapRoomRecord[] = [];
+  const missing: string[] = [];
+  for (const key of roomKeys) {
+    const room = rooms.find((r) => normalizeRoomKey(r.roomKey) === normalizeRoomKey(key));
+    if (room?.position) found.push(room);
+    else missing.push(key);
+  }
+
+  const supabase = await createClient();
+  const view = await loadMapView(
+    supabase,
+    mapImagePath(userId, campaignId, map.fileName, map.pageNumber),
+    found.length > 0 ? found.map((r) => r.position!) : null
+  );
+  if (!view) return { note: `${map.mapLabel} has no saved map image. Re-scan maps on the module to add it.` };
+  return { mapLabel: map.mapLabel, roomKeys: found.map((r) => r.roomKey), missing, view };
+}
+
 export interface MapContext {
   knownMaps: string;
   currentPosition: string;

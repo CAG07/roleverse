@@ -14,7 +14,7 @@
 //    comes back separately and room numbers are never merged across maps.
 //
 // Runs once per upload, never per turn. The Game Master treats the result as
-// authoritative (see the "Confirmed Map Layout" prompt block in
+// authoritative (see the "Map Layout Reading" prompt block in
 // lib/mcp/agents/game-master.ts), so reading uses the vision model rather
 // than Haiku despite the higher per-call cost.
 
@@ -36,9 +36,10 @@ const CLASSIFY_BATCH_SIZE = 20;
 const CLASSIFY_ATTEMPTS = 2;
 const CLASSIFY_MAX_TOKENS = 2000;
 
-/** Large enough for a 60-room level with exits; the old 1,024 cap cut off any
- * map past roughly 15 rooms, and a cut-off answer can't be parsed at all. */
-const TRANSCRIBE_MAX_TOKENS = 16000;
+/** Room for the model's thinking plus a 60-room level with exits and corridor
+ * routes; a cut-off answer can't be parsed at all. Thinking counts toward
+ * this on current models, so it is far above the answer's own size. */
+const TRANSCRIBE_MAX_TOKENS = 48_000;
 
 const CLASSIFY_PROMPT = `These are thumbnails of pages from a tabletop RPG module PDF, each preceded by its page number. For each page, decide whether it contains a map or floorplan of a dungeon, building, or area with keyed locations (numbered or lettered rooms or areas). Cover art, character or monster illustrations, decorative pages, and text-only pages are not maps, even if they show a small decorative sketch.
 
@@ -195,6 +196,7 @@ export async function classifyMapPages(thumbnails: PageImage[]): Promise<number[
         const response = await client.messages.create({
           model,
           max_tokens: CLASSIFY_MAX_TOKENS,
+          thinking: { type: 'disabled' },
           messages: [{ role: 'user', content }],
         });
         for (const page of parseMapPageClassification(textOf(response))) {
@@ -277,11 +279,16 @@ export async function transcribeMapPage(images: MapPageImages): Promise<MapPageR
       { type: 'text', text: TRANSCRIBE_PROMPT },
     ];
 
-    const response = await getClient().messages.create({
-      model: getRequiredEnv('ANTHROPIC_VISION_MODEL'),
-      max_tokens: TRANSCRIBE_MAX_TOKENS,
-      messages: [{ role: 'user', content }],
-    });
+    // Streamed: a request this large must stream. High effort, since the
+    // Game Master relies on this reading for every room and corridor.
+    const response = await getClient()
+      .messages.stream({
+        model: getRequiredEnv('ANTHROPIC_VISION_MODEL'),
+        max_tokens: TRANSCRIBE_MAX_TOKENS,
+        output_config: { effort: 'high' },
+        messages: [{ role: 'user', content }],
+      })
+      .finalMessage();
 
     const truncated = response.stop_reason === 'max_tokens';
     if (truncated) {

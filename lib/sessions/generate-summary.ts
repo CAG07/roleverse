@@ -84,7 +84,8 @@ export async function generateSessionSummary(
 
   const summaryPromise = client.messages.create({
     model: getHaikuModel(),
-    max_tokens: 512,
+    max_tokens: 1024,
+    thinking: { type: 'disabled' },
     system,
     messages: [{ role: 'user', content: formatTranscript(transcript) }],
   });

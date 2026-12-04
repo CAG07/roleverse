@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }));
 
-import { mapImagePath, roomViewRect } from './map-images';
+import { mapImagePath, regionViewRect, roomViewRect } from './map-images';
 
 describe('roomViewRect', () => {
   it('centres a 50% square on the room', () => {
@@ -12,6 +12,27 @@ describe('roomViewRect', () => {
 
   it('stays inside the page for a room near a corner', () => {
     expect(roomViewRect(3500, 4400, { x: 0.98, y: 0.02 })).toEqual({ x: 1300, y: 0, width: 2200, height: 2200 });
+  });
+});
+
+describe('regionViewRect', () => {
+  it('holds every room with a margin', () => {
+    // Rooms at 10% and 60% across, 40% and 45% down a 3500 x 4400 page.
+    const rect = regionViewRect(3500, 4400, [
+      { x: 0.1, y: 0.4 },
+      { x: 0.6, y: 0.45 },
+    ]);
+    expect(rect.x).toBeLessThanOrEqual(0.1 * 3500 - 0.08 * 3500 + 1);
+    expect(rect.x + rect.width).toBeGreaterThanOrEqual(0.6 * 3500 + 0.08 * 3500 - 1);
+    expect(rect.height).toBe(Math.round(4400 * 0.3));
+  });
+
+  it('stays inside the page', () => {
+    const rect = regionViewRect(3500, 4400, [
+      { x: 0, y: 0 },
+      { x: 1, y: 1 },
+    ]);
+    expect(rect).toEqual({ x: 0, y: 0, width: 3500, height: 4400 });
   });
 });
 

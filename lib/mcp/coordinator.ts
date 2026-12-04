@@ -120,6 +120,8 @@ export async function routeMessage(message: string): Promise<AgentRole> {
       const response = await client.messages.create({
         model: HAIKU_MODEL,
         max_tokens: 16,
+        // A one-word answer: no thinking, which would use up the 16 tokens.
+        thinking: { type: 'disabled' },
         system: ROUTER_SYSTEM_PROMPT,
         messages: [{ role: 'user', content: message }],
       });

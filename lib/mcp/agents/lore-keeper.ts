@@ -24,7 +24,8 @@ function getRequiredModel(): string {
 }
 
 const MODEL = getRequiredModel();
-const MAX_TOKENS = 1024;
+/** Output limit, thinking included (current models think before answering). */
+const MAX_TOKENS = 8_000;
 
 /** How many past ended sessions to pull summaries for */
 const MAX_ENDED_SESSIONS = 5;

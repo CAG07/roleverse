@@ -137,12 +137,12 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     const client = new Anthropic({ apiKey });
     const response = await client.messages.create({
       model: getRequiredModel(),
-      max_tokens: 512,
+      // Thinking counts toward this limit on current models.
+      max_tokens: 8_000,
       system:
         'You generate evocative, usable tabletop RPG NPCs. Always call the generateNpc tool with ' +
         'your result — do not respond with plain text.',
       tools: [GENERATE_NPC_TOOL],
-      tool_choice: { type: 'tool', name: 'generateNpc' },
       messages: [
         {
           role: 'user',

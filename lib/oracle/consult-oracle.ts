@@ -39,7 +39,8 @@ export const NO_REFERENCE_MESSAGE =
 /** Max rounds of tool-use before forcing a final text turn — bounded and
  *  narrow (answer one question, roll 0-2 times) unlike the GM's open-ended loop. */
 const MAX_TOOL_ROUNDS = 3;
-const MAX_TOKENS = 1024;
+/** Output limit, thinking included (current models think before answering). */
+const MAX_TOKENS = 8_000;
 
 function getRequiredModel(): string {
   const model = process.env.ANTHROPIC_MODEL;

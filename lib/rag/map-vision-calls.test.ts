@@ -7,7 +7,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const create = vi.fn();
 vi.mock('@anthropic-ai/sdk', () => ({
   default: class {
-    messages = { create };
+    // The map reading streams; finalMessage resolves to what create would.
+    messages = { create, stream: (params: unknown) => ({ finalMessage: () => create(params) }) };
   },
 }));
 

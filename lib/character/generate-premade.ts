@@ -30,7 +30,8 @@ const MODEL = getRequiredModel();
  *  saved still count. See campaigns.character_generation_count /
  *  npc_generation_count (20260819000000_campaign_generation_limits.sql). */
 export const MAX_PREMADE_GENERATIONS = 5;
-const MAX_TOKENS = 2048;
+/** Output limit, thinking included (current models think before answering). */
+const MAX_TOKENS = 16_000;
 
 export interface GeneratedCharacter {
   name: string;
@@ -301,7 +302,6 @@ export async function fillInPremadeCharacter(
       '(e.g. a race/class already chosen should inform ability scores and class features). Always ' +
       'call the generateCharacter tool with your result — do not respond with plain text.',
     tools: [tool],
-    tool_choice: { type: 'tool', name: 'generateCharacter' },
     messages: [{ role: 'user', content: userPrompt }],
   });
 
@@ -369,7 +369,6 @@ export async function generatePremadeCharacter(gameSystem: string, hint?: string
       'ability scores and derived values for the system and level requested. Always call the ' +
       'generateCharacter tool with your result — do not respond with plain text.',
     tools: [tool],
-    tool_choice: { type: 'tool', name: 'generateCharacter' },
     messages: [{ role: 'user', content: userPrompt }],
   });
 

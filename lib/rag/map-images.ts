@@ -21,13 +21,17 @@ import { MODULE_BUCKET } from '@/lib/campaigns/module-file-access';
  * approximate room position. */
 const ROOM_VIEW_SHARE = 0.5;
 
-/** Long edge of a room view sent to the Game Master — about 3,400 visual tokens. */
-const ROOM_VIEW_LONG_EDGE = 1600;
+/** Long edge of every map view sent to the Game Master. Current models read
+ * images up to 2,576 px on the long edge (older ones are scaled down by the
+ * API), and small room numbers and door marks need the detail. */
+const VIEW_LONG_EDGE = 2400;
 
-/** Long edge of a whole-page view, used when the room's position isn't known. */
-const PAGE_VIEW_LONG_EDGE = 2000;
+/** Margin around a region view, as a share of the page, so the rooms asked
+ * for aren't cut off at the edge and approximate positions are absorbed. */
+const REGION_MARGIN = 0.08;
 
-const JPEG_QUALITY = 88;
+/** Smallest region view, as a share of the page's long edge. */
+const REGION_MIN_SHARE = 0.3;
 
 export interface MapPoint {
   /** 0 = left edge, 1 = right edge of the page. */
@@ -36,9 +40,17 @@ export interface MapPoint {
   y: number;
 }
 
+export interface MapRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface MapView {
   base64: string;
-  mediaType: 'image/jpeg';
+  /** PNG: printed maps are line art, and JPEG blurs small numbers and door marks. */
+  mediaType: 'image/png';
 }
 
 function mapImageFolder(userId: string, campaignId: string, fileName: string): string {
@@ -89,11 +101,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 /** The crop rectangle for a room view, kept inside the image. */
-export function roomViewRect(
-  width: number,
-  height: number,
-  point: MapPoint
-): { x: number; y: number; width: number; height: number } {
+export function roomViewRect(width: number, height: number, point: MapPoint): MapRect {
   const side = Math.round(Math.max(width, height) * ROOM_VIEW_SHARE);
   const cropWidth = Math.min(side, width);
   const cropHeight = Math.min(side, height);
@@ -107,37 +115,57 @@ export function roomViewRect(
   };
 }
 
-async function toJpegView(
-  image: Image,
-  rect: { x: number; y: number; width: number; height: number },
-  longEdge: number
-): Promise<MapView> {
-  const scale = Math.min(1, longEdge / Math.max(rect.width, rect.height));
+/**
+ * The crop rectangle that holds every given point, with a margin, at least
+ * REGION_MIN_SHARE of the long edge on each side, and kept inside the image.
+ */
+export function regionViewRect(width: number, height: number, points: MapPoint[]): MapRect {
+  const xs = points.map((p) => clamp(p.x, 0, 1));
+  const ys = points.map((p) => clamp(p.y, 0, 1));
+  const minSide = Math.max(width, height) * REGION_MIN_SHARE;
+  const span = (lo: number, hi: number, size: number) => {
+    const length = Math.min(size, Math.max(minSide, (hi - lo + 2 * REGION_MARGIN) * size));
+    const centre = ((lo + hi) / 2) * size;
+    const start = clamp(centre - length / 2, 0, size - length);
+    return { start: Math.round(start), length: Math.round(length) };
+  };
+  const h = span(Math.min(...xs), Math.max(...xs), width);
+  const v = span(Math.min(...ys), Math.max(...ys), height);
+  return { x: h.start, y: v.start, width: h.length, height: v.length };
+}
+
+async function toView(image: Image, rect: MapRect): Promise<MapView> {
+  const scale = Math.min(1, VIEW_LONG_EDGE / Math.max(rect.width, rect.height));
   const canvas = createCanvas(Math.round(rect.width * scale), Math.round(rect.height * scale));
   canvas
     .getContext('2d')
     .drawImage(image, rect.x, rect.y, rect.width, rect.height, 0, 0, canvas.width, canvas.height);
-  const jpeg = await canvas.encode('jpeg', JPEG_QUALITY);
-  return { base64: jpeg.toString('base64'), mediaType: 'image/jpeg' };
+  const png = await canvas.encode('png');
+  return { base64: png.toString('base64'), mediaType: 'image/png' };
 }
 
 /**
- * A view of a saved map page: a zoomed crop around point, or the whole page
- * when point is null. Null when the page has no saved image (scanned before
- * images were saved) or it can't be loaded.
+ * A view of a saved map page: a zoomed crop around one point, a crop holding
+ * several points, or the whole page when there are none. Null when the page
+ * has no saved image (scanned before images were saved) or it can't be loaded.
  */
 export async function loadMapView(
   supabase: SupabaseClient,
   path: string,
-  point: MapPoint | null
+  around: MapPoint | MapPoint[] | null
 ): Promise<MapView | null> {
   try {
     const { data, error } = await supabase.storage.from(MODULE_BUCKET).download(path);
     if (error || !data) return null;
     const image = await loadImage(Buffer.from(await data.arrayBuffer()));
-    return point
-      ? await toJpegView(image, roomViewRect(image.width, image.height, point), ROOM_VIEW_LONG_EDGE)
-      : await toJpegView(image, { x: 0, y: 0, width: image.width, height: image.height }, PAGE_VIEW_LONG_EDGE);
+    const points = around === null ? [] : Array.isArray(around) ? around : [around];
+    const rect: MapRect =
+      points.length === 0
+        ? { x: 0, y: 0, width: image.width, height: image.height }
+        : points.length === 1
+          ? roomViewRect(image.width, image.height, points[0])
+          : regionViewRect(image.width, image.height, points);
+    return await toView(image, rect);
   } catch (err) {
     console.warn('[map-images] Failed to load a map view:', err);
     return null;
