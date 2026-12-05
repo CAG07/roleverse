@@ -109,7 +109,13 @@ export interface UpdateLocationOutput {
 
 export async function executeUpdateLocation(
   input: UpdateLocationInput,
-  context: MCPContext
+  context: MCPContext,
+  /**
+   * knownEntry: the room's whole module entry, already in the prompt (a move
+   * into a connected room, described before it was recorded). The move is
+   * then only recorded: no entry lookup and no module search.
+   */
+  options: { knownEntry?: string } = {}
 ): Promise<UpdateLocationOutput> {
   const locationLabel = input.location_label.trim();
 
@@ -162,7 +168,9 @@ export async function executeUpdateLocation(
     } else {
       const beside = input.beside_room === true;
       if (!beside)
-        entryLookup = findRoomKeyText(context.campaignId, found.room, levelLabelsOf(maps));
+        entryLookup = options.knownEntry
+          ? Promise.resolve(options.knownEntry)
+          : findRoomKeyText(context.campaignId, found.room, levelLabelsOf(maps));
       mapRoomRecord = found.room;
       mapRoom = {
         mapLabel: found.room.mapLabel,
@@ -191,11 +199,13 @@ export async function executeUpdateLocation(
   // redraws, would otherwise come back as the layout.
   const [maps, matches, moduleEntry] = await Promise.all([
     loadCampaignMaps(context.campaignId),
-    searchCampaignPriorityContent(query, {
-      campaignId: context.campaignId,
-      sourceTypes: ['user_pdf'],
-      matchCount: 8,
-    }),
+    options.knownEntry && mapRoom && !mapRoom.besideRoom
+      ? Promise.resolve([])
+      : searchCampaignPriorityContent(query, {
+          campaignId: context.campaignId,
+          sourceTypes: ['user_pdf'],
+          matchCount: 8,
+        }),
     entryLookup,
   ]);
   const results = inPlayMatches(maps, matches);

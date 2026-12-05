@@ -7,19 +7,92 @@ vi.hoisted(() => {
 });
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }));
 
-import { MAX_TOOL_ROUNDS, buildGameMasterMessages, replyEndsWithRecording, toolChoiceAfterRounds } from './game-master';
+import {
+  MAX_TOOL_ROUNDS,
+  buildGameMasterMessages,
+  earlyEndEntry,
+  resultsAllowEarlyEnd,
+  toolChoiceAfterRounds,
+} from './game-master';
 
-describe('replyEndsWithRecording', () => {
-  it('ends a reply that is written and only records a move, an NPC or an HP change', () => {
-    expect(replyEndsWithRecording(800, ['updateLocation'])).toBe(true);
-    expect(replyEndsWithRecording(800, ['updateLocation', 'flagNpc', 'flagHpChange'])).toBe(true);
+type Block = Parameters<typeof earlyEndEntry>[0][number];
+const text = (t: string): Block => ({ type: 'text', text: t, citations: null }) as Block;
+const tool = (name: string, input: object, id = name): Block =>
+  ({ type: 'tool_use', id, name, input }) as Block;
+const REPLY = 'You step through the archway into a hexagonal room. '.repeat(5).trim();
+const DESCRIBED = {
+  mapLabel: 'Entrance Level (EL)',
+  entries: { '12': '12. This hexagonal room...' },
+};
+
+describe('earlyEndEntry', () => {
+  it('ends a finished reply that records a move to a described connected room at its end', () => {
+    expect(
+      earlyEndEntry(
+        [text(REPLY), tool('updateLocation', { location_label: 'room 12', room_key: '12' })],
+        DESCRIBED
+      )
+    ).toBe('12. This hexagonal room...');
+    expect(earlyEndEntry([text(REPLY), tool('flagNpc', { name: 'Ruger' })], DESCRIBED)).toBeNull();
   });
 
-  it('continues when the reply is only a preamble, or a tool returns something to use', () => {
-    expect(replyEndsWithRecording(30, ['updateLocation'])).toBe(false);
-    expect(replyEndsWithRecording(800, ['updateLocation', 'viewMap'])).toBe(false);
-    expect(replyEndsWithRecording(800, ['buildEncounter'])).toBe(false);
-    expect(replyEndsWithRecording(800, [])).toBe(false);
+  it('makes the second call otherwise', () => {
+    const move = (input: object) => [
+      text(REPLY),
+      tool('updateLocation', { location_label: 'x', ...input }),
+    ];
+    // Not a described neighbour, another level, beside a room, another map.
+    expect(earlyEndEntry(move({ room_key: '14' }), DESCRIBED)).toBeUndefined();
+    expect(earlyEndEntry(move({ room_key: '12', level_change: true }), DESCRIBED)).toBeUndefined();
+    expect(earlyEndEntry(move({ room_key: '12', beside_room: true }), DESCRIBED)).toBeUndefined();
+    expect(
+      earlyEndEntry(move({ room_key: '12', map_label: 'Upper Level (UL)' }), DESCRIBED)
+    ).toBeUndefined();
+    expect(earlyEndEntry(move({ room_key: '12' }), null)).toBeUndefined();
+    // A preamble, an unfinished reply, text after the tool, a tool that returns something to use.
+    expect(
+      earlyEndEntry(
+        [text('You head east.'), tool('updateLocation', { location_label: 'x', room_key: '12' })],
+        DESCRIBED
+      )
+    ).toBeUndefined();
+    expect(
+      earlyEndEntry(
+        [
+          text(`${REPLY} and then`),
+          tool('updateLocation', { location_label: 'x', room_key: '12' }),
+        ],
+        DESCRIBED
+      )
+    ).toBeUndefined();
+    expect(
+      earlyEndEntry([text(REPLY), tool('flagHpChange', {}), text(REPLY)], DESCRIBED)
+    ).toBeUndefined();
+    expect(earlyEndEntry([text(REPLY), tool('viewMap', {})], DESCRIBED)).toBeUndefined();
+  });
+});
+
+describe('resultsAllowEarlyEnd', () => {
+  const move = tool('updateLocation', {}, 't1') as Parameters<
+    typeof resultsAllowEarlyEnd
+  >[0][number];
+  const result = (content: unknown, is_error = false) => ({
+    type: 'tool_result' as const,
+    tool_use_id: 't1',
+    content: typeof content === 'string' ? content : JSON.stringify(content),
+    ...(is_error ? { is_error } : {}),
+  });
+
+  it('allows a saved move with nothing to correct', () => {
+    expect(resultsAllowEarlyEnd([move], [result({ mapRoom: { roomKey: '12' } })])).toBe(true);
+  });
+
+  it('needs the second call for a note, a failure or an unplaced room', () => {
+    expect(resultsAllowEarlyEnd([move], [result({ mapRoom: {}, note: 'different map' })])).toBe(
+      false
+    );
+    expect(resultsAllowEarlyEnd([move], [result({ note: 'No room "12" was found' })])).toBe(false);
+    expect(resultsAllowEarlyEnd([move], [result('Error: failed', true)])).toBe(false);
   });
 });
 

@@ -399,8 +399,16 @@ export const ROOM_KEY_HEADING =
   'things, secrets and treasure only as play uncovers them):';
 
 export const NEIGHBOR_ENTRY_NOTE =
-  "Module entry (the module's own text, so a move here can be described without looking it up; canon, " +
-  'with hidden things revealed only as play uncovers them):';
+  "Complete module entry (the module's own text, so a move here can be described without looking " +
+  'it up; canon, with hidden things revealed only as play uncovers them):';
+
+export const NEIGHBOR_OPENING_NOTE =
+  "Opening of the module entry (cut short: if the party moves here, call updateLocation before " +
+  'describing the room, for the whole entry):';
+
+export const NEIGHBOR_NO_ENTRY_NOTE =
+  'No module entry is included for this room: if the party moves here, call updateLocation before ' +
+  'describing it.';
 
 /** Most connected rooms whose module entries come with the position, and how much of each. */
 export const MAX_NEIGHBOR_ENTRIES = 6;
@@ -415,6 +423,22 @@ export const NEIGHBOR_LOOKUP_MS = 1_500;
 /** An entry's opening, as given for a connected room. */
 function entryOpening(entry: string): string {
   return entry.length > NEIGHBOR_ENTRY_CHARS ? `${entry.slice(0, NEIGHBOR_ENTRY_CHARS)}…` : entry;
+}
+
+/** Whether an opening holds the whole entry (a cut one, here or in the lookup, ends in "…"). */
+export function isWholeEntry(opening: string): boolean {
+  return !opening.endsWith('…');
+}
+
+/** The connected rooms given with their whole entry, for MapContext.describedNeighbors. */
+export function wholeNeighbors(
+  mapLabel: string | undefined,
+  neighborEntries: Map<string, string>
+): MapContext['describedNeighbors'] {
+  const entries = Object.fromEntries(
+    [...neighborEntries].filter(([, entry]) => isWholeEntry(entryOpening(entry)))
+  );
+  return mapLabel && Object.keys(entries).length > 0 ? { mapLabel, entries } : null;
 }
 
 /** The value, or undefined if it isn't ready within ms. */
@@ -450,8 +474,9 @@ export function formatPosition(
   if (neighbors.length > 0) {
     const described = neighbors.map((n) => {
       const entry = neighborEntries.get(normalizeRoomKey(n.roomKey));
-      if (!entry) return n.content;
-      return `${n.content}\n\n${NEIGHBOR_ENTRY_NOTE}\n${entryOpening(entry)}`;
+      if (!entry) return `${n.content}\n\n${NEIGHBOR_NO_ENTRY_NOTE}`;
+      const opening = entryOpening(entry);
+      return `${n.content}\n\n${isWholeEntry(opening) ? NEIGHBOR_ENTRY_NOTE : NEIGHBOR_OPENING_NOTE}\n${opening}`;
     });
     lines.push('', 'Connected rooms on the same map:', '', described.join('\n\n'));
   }
@@ -587,6 +612,12 @@ export interface MapContext {
   currentPosition: string;
   /** The map around the party's room, shown to the Game Master with the player's message. */
   currentView: { mapLabel: string; roomKey: string; view: MapView } | null;
+  /**
+   * The connected rooms whose whole module entry is in the prompt (room key →
+   * entry), on the party's map: a move into one can be described before it is
+   * recorded, in one model call. Null when there are none.
+   */
+  describedNeighbors: { mapLabel: string; entries: Record<string, string> } | null;
 }
 
 /**
@@ -603,7 +634,13 @@ export async function fetchMapContext(
   userId: string,
   includeLegend = true
 ): Promise<MapContext> {
-  const empty: MapContext = { maps: [], knownMaps: '', currentPosition: '', currentView: null };
+  const empty: MapContext = {
+    maps: [],
+    knownMaps: '',
+    currentPosition: '',
+    currentView: null,
+    describedNeighbors: null,
+  };
   try {
     const maps = await loadCampaignMaps(campaignId);
     if (maps === null) return { ...empty, maps: null };
@@ -698,6 +735,7 @@ export async function fetchMapContext(
         : '',
       currentView:
         found && view ? { mapLabel: found.room.mapLabel, roomKey: found.room.roomKey, view } : null,
+      describedNeighbors: wholeNeighbors(found?.room.mapLabel, neighborEntries),
     };
   } catch (err) {
     console.warn('[map-rooms] Failed to load map context:', err);
