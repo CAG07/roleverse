@@ -1,7 +1,7 @@
 // lib/sessions/history.test.ts
 import { describe, expect, it } from 'vitest';
 
-import { sanitizeConversationHistory } from './history';
+import { sanitizeConversationHistory, withoutCurrentMessage } from './history';
 
 function exchange(count: number) {
   return Array.from({ length: count }, (_, i) => ({
@@ -38,5 +38,20 @@ describe('sanitizeConversationHistory', () => {
 
   it('returns nothing when no player message remains', () => {
     expect(sanitizeConversationHistory([{ role: 'assistant', content: 'hi' }])).toEqual([]);
+  });
+});
+
+describe('withoutCurrentMessage', () => {
+  it('drops the current message the chat window puts at the end', () => {
+    const history = [...exchange(2), { role: 'user' as const, content: 'I go north.' }];
+    expect(withoutCurrentMessage(history, 'I go north.')).toEqual(exchange(2));
+  });
+
+  it("leaves the first turn of a session empty, so it's seen as the first turn", () => {
+    expect(withoutCurrentMessage([{ role: 'user', content: 'Hello' }], 'Hello')).toEqual([]);
+  });
+
+  it('keeps a history that does not end with the current message', () => {
+    expect(withoutCurrentMessage(exchange(2), 'Something else')).toEqual(exchange(2));
   });
 });

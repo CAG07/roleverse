@@ -270,3 +270,48 @@
   color: var(--crimson-bright);
   margin: 0.5rem 0 0;
 }
+
+/* Name a map image before it is uploaded */
+.mapNameForm {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-top: 0.5rem;
+  padding: 0.6rem;
+  border: 1px solid var(--gold-dim);
+  background: var(--void);
+}
+.mapNameField {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+.mapNameLabel {
+  font-family: var(--font-heading);
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ivory-dim);
+}
+.mapNameInput {
+  width: 100%;
+  padding: 0.3rem 0.4rem;
+  background: var(--surface-card);
+  border: 1px solid var(--void-border);
+  font-family: var(--font-body);
+  font-size: 0.9375rem;
+  color: var(--ivory);
+}
+.mapNameHelp {
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--ivory-dim);
+}
+.mapNameActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}

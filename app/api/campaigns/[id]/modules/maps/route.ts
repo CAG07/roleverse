@@ -1,5 +1,5 @@
 // app/api/campaigns/[id]/modules/maps/route.ts
-// Map reading for uploaded module PDFs, run after a file's text is indexed
+// Map reading for uploaded module PDFs and map images, run after a file's text is indexed
 // (../ingest/route.ts). Split into small requests so no single one has to
 // read every map, with progress saved in public.module_map_scans so an
 // interrupted scan resumes the next time the campaign is opened:
@@ -13,6 +13,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { findMapPages, indexMapPage, type MapPageContext } from '@/lib/rag/index-map-pages';
+import { hasMapsToRead } from '@/lib/rag/module-file-types';
 import {
   claimNewScan,
   claimReadingScan,
@@ -20,6 +21,9 @@ import {
   listMapScans,
   nextUnreadPage,
   recordPageResult,
+  reopenUnreadPages,
+  scanNeedsRestart,
+  unreadPages,
 } from '@/lib/rag/map-scans';
 import { authAndCampaign, downloadModuleFile } from '@/lib/campaigns/module-file-access';
 import { consumeAiQuota, isAiQuotaExhausted, quotaExceededMessage, quotaExceededResponse } from '@/lib/usage/quota';
@@ -33,6 +37,7 @@ type RouteParams = { params: Promise<{ id: string }> };
 export const maxDuration = 300;
 
 const BUSY = { error: 'Maps for this file are already being read.', busy: true };
+const UP_TO_DATE = { error: 'Maps for this file are already up to date.', upToDate: true };
 
 async function readPdfFileName(request: NextRequest): Promise<string | NextResponse> {
   let body: { fileName?: string };
@@ -44,8 +49,8 @@ async function readPdfFileName(request: NextRequest): Promise<string | NextRespo
   if (!body.fileName) {
     return NextResponse.json({ error: 'Missing required field: fileName' }, { status: 400 });
   }
-  if (!body.fileName.toLowerCase().endsWith('.pdf')) {
-    return NextResponse.json({ error: 'Only PDF files contain maps.' }, { status: 400 });
+  if (!hasMapsToRead(body.fileName)) {
+    return NextResponse.json({ error: 'Only PDF files and map images contain maps.' }, { status: 400 });
   }
   return body.fileName;
 }
@@ -74,6 +79,27 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
   if (fileName instanceof NextResponse) return fileName;
 
   const { supabase, user } = access;
+
+  // Maps are read once per upload, and once more after a map-reading
+  // improvement. A current, clean scan is never restarted: it would cost a
+  // vision call per map page for the same result. Checked before anything is
+  // claimed or charged.
+  try {
+    const existing = (await listMapScans(supabase, id)).find((s) => s.fileName === fileName) ?? null;
+    if (existing?.busy) return NextResponse.json(BUSY, { status: 409 });
+    if (!scanNeedsRestart(existing)) return NextResponse.json(UP_TO_DATE, { status: 409 });
+    // Only some pages couldn't be read: read just those again (each read is
+    // charged as a page read in POST), not the whole file.
+    const retryPages = existing ? unreadPages(existing) : [];
+    if (existing && retryPages.length > 0) {
+      if (!(await reopenUnreadPages(supabase, id, existing, retryPages))) {
+        return NextResponse.json(BUSY, { status: 409 });
+      }
+      return NextResponse.json({ mapPages: existing.mapPages, retryingPages: retryPages });
+    }
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err, 'Failed to start the map scan') }, { status: 500 });
+  }
 
   // Per-user daily cap: finding map pages sends a thumbnail of every page to
   // a vision model. Claiming restarts the scan and clears its saved progress,

@@ -5,13 +5,29 @@ import { createClient } from '@/lib/supabase/client';
 import { assertWithinQuota, getUsedBytes } from '@/lib/storage/check-quota';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import { MAP_SCAN_VERSION } from '@/lib/rag/map-scan-version';
+import { scanCanRetry } from '@/lib/rag/map-scans';
+import {
+  IMAGE_MAP_EXTENSIONS,
+  IMAGE_MAP_MIME_TYPES,
+  hasMapsToRead,
+  isImageMapFile,
+  mapNameFromFile,
+} from '@/lib/rag/module-file-types';
+import {
+  resolvePlayMaps,
+  scannedMapFromMetadata,
+  uploadedAtOf,
+  type MapLinks,
+  type ScannedMap,
+} from '@/lib/rag/map-links';
+import MapLinkChoices, { type MapChoiceData } from './MapLinkChoices';
 import styles from './CampaignFilesPanel.module.css';
 
 const FILE_MAX_BYTES = 50 * 1024 * 1024; // 50MB per file (Supabase Free plan per-upload cap)
 const CAMPAIGN_QUOTA_BYTES = 100 * 1024 * 1024; // 100MB per campaign
 const BUCKET = 'campaign-pdfs';
-const ACCEPTED_EXTENSIONS = ['.pdf', '.txt', '.md'];
-const ACCEPTED_MIME_TYPES = ['application/pdf', 'text/plain', 'text/markdown'];
+const ACCEPTED_EXTENSIONS = ['.pdf', '.txt', '.md', ...IMAGE_MAP_EXTENSIONS];
+const ACCEPTED_MIME_TYPES = ['application/pdf', 'text/plain', 'text/markdown', ...IMAGE_MAP_MIME_TYPES];
 
 type IndexStatus = 'indexing' | 'indexed' | 'error';
 
@@ -24,9 +40,11 @@ interface FileEntry {
   sizeBytes: number;
   indexStatus: IndexStatus;
   indexError?: string;
-  /** Progress or result of the map reading that follows text indexing (PDFs only). */
+  /** Progress or result of the map reading that follows text indexing (PDFs and map images). */
   mapStatus?: string;
   readingMaps?: boolean;
+  /** The map scan failed or left a page unread: show "Try again". */
+  canRetry?: boolean;
 }
 
 interface MapPageResult {
@@ -45,14 +63,12 @@ interface MapScan {
   error: string | null;
   busy: boolean;
   version: number;
+  createdAt: string;
+  mapLinks: MapLinks;
 }
 
 /** How long to wait before checking again while another tab or request is reading. */
 const BUSY_RETRY_MS = 10_000;
-
-function isPdfFile(name: string): boolean {
-  return name.toLowerCase().endsWith('.pdf');
-}
 
 function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -69,12 +85,19 @@ function describeMapResults(results: MapPageResult[]): string {
   return parts.join('; ');
 }
 
+/** Which map page the scan is reading. */
+function describeReading(scan: MapScan): string {
+  const total = scan.mapPages.length;
+  if (total === 1) return 'Reading the map…';
+  return `Reading map page ${Math.min(scan.pageResults.length + 1, total)} of ${total}…`;
+}
+
 function describeScan(scan: MapScan): string {
   switch (scan.status) {
     case 'finding':
       return 'Looking for maps…';
     case 'reading':
-      return `Reading map page ${Math.min(scan.pageResults.length + 1, scan.mapPages.length)} of ${scan.mapPages.length}…`;
+      return describeReading(scan);
     case 'failed':
       return scan.error ?? 'Failed to read maps.';
     case 'done':
@@ -97,11 +120,12 @@ async function errorFrom(res: Response, fallback: string): Promise<Error> {
 
 /**
  * Reads a file's maps one page per request, from its saved progress. restart
- * starts over (after upload, or "Re-scan maps"); otherwise an unfinished scan
- * continues where it stopped. While another tab or request holds the scan, it
- * waits and checks again, so a page is never read twice at once. Keeps going
- * after the panel unmounts (in-app navigation); a closed tab resumes on the
- * next visit instead.
+ * starts over (after upload, after a map-reading improvement, or "Try again");
+ * the server refuses to restart a current, clean scan, and that ends quietly.
+ * Otherwise an unfinished scan continues where it stopped. While another tab
+ * or request holds the scan, it waits and checks again, so a page is never
+ * read twice at once. Keeps going after the panel unmounts (in-app
+ * navigation); a closed tab resumes on the next visit instead.
  */
 async function runMapScan(
   campaignId: string,
@@ -114,7 +138,7 @@ async function runMapScan(
     fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fileName }) });
   const loadScan = async () => (await fetchMapScans(campaignId)).find((s) => s.fileName === fileName) ?? null;
 
-  update({ readingMaps: true, mapStatus: 'Looking for maps…' });
+  update({ readingMaps: true, canRetry: false, mapStatus: 'Looking for maps…' });
   try {
     let startOver = restart;
     let scan: MapScan | null = null;
@@ -122,8 +146,11 @@ async function runMapScan(
       if (startOver) {
         startOver = false;
         const res = await request('PUT');
-        if (res.status === 409) await sleep(BUSY_RETRY_MS);
-        else if (!res.ok) throw await errorFrom(res, 'Failed to look for maps.');
+        if (res.status === 409) {
+          // Already up to date: nothing to read. Otherwise another request is reading.
+          const body = (await res.json().catch(() => ({}))) as { upToDate?: boolean };
+          if (!body.upToDate) await sleep(BUSY_RETRY_MS);
+        } else if (!res.ok) throw await errorFrom(res, 'Failed to look for maps.');
         scan = await loadScan();
         continue;
       }
@@ -150,9 +177,13 @@ async function runMapScan(
         break;
       }
     }
-    update({ readingMaps: false, mapStatus: scan ? describeScan(scan) : undefined });
+    update({
+      readingMaps: false,
+      mapStatus: scan ? describeScan(scan) : undefined,
+      canRetry: scan ? scanCanRetry(scan) : false,
+    });
   } catch (err) {
-    update({ readingMaps: false, mapStatus: err instanceof Error ? err.message : 'Failed to read maps.' });
+    update({ readingMaps: false, canRetry: true, mapStatus: err instanceof Error ? err.message : 'Failed to read maps.' });
   }
 }
 
@@ -171,6 +202,29 @@ function toDisplayName(storageName: string): string {
   return storageName.replace(/^\d+-/, '');
 }
 
+/** Every scanned map, the owner's map choices, and the same-name clashes waiting for a choice. */
+async function loadMapChoiceData(campaignId: string, scans: MapScan[]): Promise<MapChoiceData> {
+  const { data } = await createClient()
+    .from('campaign_embeddings')
+    .select('metadata')
+    .eq('campaign_id', campaignId)
+    .eq('source_type', 'user_pdf')
+    .eq('metadata->>category', 'map_layout')
+    .eq('metadata->>mapOverview', 'true');
+  const uploadedAt = new Map(scans.map((s) => [s.fileName, s.createdAt]));
+  const links = Object.fromEntries(scans.map((s) => [s.fileName, s.mapLinks ?? {}]));
+  const scanned = ((data ?? []) as { metadata: Record<string, unknown> }[])
+    .map(({ metadata }) => {
+      const fileName = String(metadata.title);
+      return scannedMapFromMetadata(
+        metadata,
+        uploadedAtOf(fileName, uploadedAt.get(fileName) ?? new Date(0).toISOString())
+      );
+    })
+    .filter((m): m is ScannedMap => m !== null);
+  return { scanned, links, conflicts: resolvePlayMaps(scanned, links).conflicts };
+}
+
 export default function CampaignFilesPanel({ campaignId }: { campaignId: string }) {
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -185,6 +239,15 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
   const [deleting, setDeleting] = useState(false);
   /** Files whose map reading this panel is already driving (guards double starts). */
   const scansInProgress = useRef(new Set<string>());
+  /** Same-name map choices (MapLinkChoices); reloaded after each scan and each saved choice. */
+  const [mapChoices, setMapChoices] = useState<MapChoiceData | null>(null);
+  /** A map image picked for upload, waiting for its map name. */
+  const [pendingImage, setPendingImage] = useState<{ file: File; mapName: string } | null>(null);
+
+  const refreshMapChoices = async () => {
+    const scans = await fetchMapScans(campaignId).catch(() => null);
+    if (scans) setMapChoices(await loadMapChoiceData(campaignId, scans).catch(() => null));
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -236,29 +299,38 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
           // A file already in Storage that isn't yet indexed means an earlier
           // auto-index attempt never completed (e.g. tab closed mid-request) —
           // surface it as a retryable error rather than silently unindexed.
-          indexStatus: indexedNames.has(f.name) ? ('indexed' as const) : ('error' as const),
-          indexError: indexedNames.has(f.name) ? undefined : 'Not indexed yet.',
+          // A map image has no text to index.
+          indexStatus:
+            indexedNames.has(f.name) || isImageMapFile(f.name) ? ('indexed' as const) : ('error' as const),
+          indexError: indexedNames.has(f.name) || isImageMapFile(f.name) ? undefined : 'Not indexed yet.',
         }));
       setFiles(loaded);
       setLoading(false);
 
-      // Map reading with no clicks: show each PDF's saved result, continue any
-      // scan that was interrupted, and scan indexed PDFs that were never
-      // scanned or were scanned by an older version. One file at a time.
+      // Map reading with no clicks, once per file: show each file's saved
+      // result, continue any scan that was interrupted, and read a file that
+      // was never read or was read by an older version of map reading (one
+      // re-read per map-reading improvement). A current, clean scan is never
+      // restarted (the server refuses too), so opening the panel costs
+      // nothing. One file at a time.
       const scans = await fetchMapScans(campaignId).catch(() => null);
       if (!scans || cancelled) return;
+      const choices = await loadMapChoiceData(campaignId, scans).catch(() => null);
+      if (cancelled) return;
+      setMapChoices(choices);
       const byFile = new Map(scans.map((scan) => [scan.fileName, scan]));
       const toRun: { name: string; restart: boolean }[] = [];
       for (const f of loaded) {
-        if (!isPdfFile(f.name) || f.indexStatus !== 'indexed') continue;
+        if (!hasMapsToRead(f.name) || f.indexStatus !== 'indexed') continue;
         const scan = byFile.get(f.name);
-        // Never scanned, or scanned by an older version of map reading (no
-        // map pictures for the Game Master): read it again.
-        if (!scan || (scan.version < MAP_SCAN_VERSION && !scan.busy)) toRun.push({ name: f.name, restart: true });
-        else if (scan.status === 'finding' || scan.status === 'reading') toRun.push({ name: f.name, restart: false });
-        else {
+        if (!scan || (scan.version < MAP_SCAN_VERSION && !scan.busy)) {
+          toRun.push({ name: f.name, restart: true });
+        } else if (scan.status === 'finding' || scan.status === 'reading') {
+          toRun.push({ name: f.name, restart: false });
+        } else {
           const mapStatus = describeScan(scan);
-          setFiles((prev) => prev.map((p) => (p.name === f.name ? { ...p, mapStatus } : p)));
+          const canRetry = scanCanRetry(scan);
+          setFiles((prev) => prev.map((p) => (p.name === f.name ? { ...p, mapStatus, canRetry } : p)));
         }
       }
       for (const { name, restart } of toRun) {
@@ -269,6 +341,9 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
           setFiles((prev) => prev.map((p) => (p.name === name ? { ...p, ...changes } : p)))
         );
         scansInProgress.current.delete(name);
+        if (cancelled) return;
+        const after = await fetchMapScans(campaignId).catch(() => null);
+        if (after && !cancelled) setMapChoices(await loadMapChoiceData(campaignId, after).catch(() => null));
       }
     }
 
@@ -284,12 +359,14 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
 
   // Map reading runs after the text is indexed, one request per map page, so a
   // module with several large maps never hits a single request's time limit.
-  // Always starts over: used after (re-)indexing and by "Re-scan maps".
+  // Starts over after (re-)indexing and from "Try again"; the server skips a
+  // file whose maps are already up to date.
   const handleReadMaps = async (name: string) => {
     if (scansInProgress.current.has(name)) return;
     scansInProgress.current.add(name);
     await runMapScan(campaignId, name, true, (changes) => updateFile(name, changes));
     scansInProgress.current.delete(name);
+    await refreshMapChoices();
   };
 
   const handleIndex = async (name: string) => {
@@ -310,13 +387,38 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
       updateFile(name, { indexStatus: 'error', indexError: message });
       return;
     }
-    if (isPdfFile(name)) await handleReadMaps(name);
+    if (hasMapsToRead(name)) await handleReadMaps(name);
   };
 
-  const handleUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+  const handlePick = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !folderPath) return;
+    setError('');
+    // A map image is known by its name: ask for it before uploading.
+    if (isImageMapFile(file.name)) {
+      setPendingImage({ file, mapName: mapNameFromFile(file.name) });
+      return;
+    }
+    void handleUpload(file);
+  };
+
+  const handleUploadImage = () => {
+    if (!pendingImage) return;
+    const mapName = pendingImage.mapName.trim();
+    if (!mapName) {
+      setError('Give the map a name.');
+      return;
+    }
+    const extension = pendingImage.file.name.slice(pendingImage.file.name.lastIndexOf('.')).toLowerCase();
+    const file = pendingImage.file;
+    setPendingImage(null);
+    void handleUpload(file, `${mapName}${extension}`);
+  };
+
+  /** Uploads a picked file, under uploadName when given (a named map image). */
+  const handleUpload = async (file: File, uploadName?: string) => {
+    if (!folderPath) return;
 
     setError('');
     const lowerName = file.name.toLowerCase();
@@ -326,7 +428,7 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
     const hasAcceptedExtension = ACCEPTED_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
     const hasAcceptedMime = ACCEPTED_MIME_TYPES.includes(file.type);
     if (!hasAcceptedExtension && !hasAcceptedMime) {
-      setError('Only PDF, plain text, or Markdown files are supported.');
+      setError('Only PDF, plain text, Markdown, or map image (PNG, JPG, GIF) files are supported.');
       return;
     }
     if (file.size > FILE_MAX_BYTES) {
@@ -346,7 +448,7 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
         'modules & files'
       );
 
-      const storageName = toStorageName(file.name);
+      const storageName = toStorageName(uploadName ?? file.name);
       const { error: uploadError } = await supabase.storage
         .from(BUCKET)
         .upload(`${folderPath}/${storageName}`, file, { contentType: file.type || 'application/octet-stream' });
@@ -437,10 +539,11 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
       <p className={styles.explainer}>
         PDF, plain text, or Markdown files are indexed automatically after upload. The Game
         Master uses them to run your module, and the Rules Arbiter uses them for rules questions,
-        ahead of the built-in rules. Map detection is best-effort: pages with little extracted
-        text can be read as images to help identify room numbers and connections, with map
-        references kept separate by page and label. PDFs still need a real text layer; fully
-        scanned PDFs can&apos;t be indexed. Up to 50MB per file, 100MB total per campaign.
+        ahead of the built-in rules. Maps in PDFs, and map images (PNG, JPG, GIF) you upload for
+        extra levels or rooms, are read automatically. Everything you upload here is treated as
+        part of the module; when two uploads disagree, the newer one wins. PDFs still need a real
+        text layer; fully scanned PDFs can&apos;t be indexed. Up to 50MB per file, 100MB total
+        per campaign.
       </p>
 
       {loading ? (
@@ -475,18 +578,24 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
                 </div>
               )}
               {f.indexStatus === 'indexed' && <span className={styles.statusIndexed}>Indexed ✓</span>}
-              {f.indexStatus === 'indexed' && isPdfFile(f.name) && (
+              {f.indexStatus === 'indexed' && hasMapsToRead(f.name) && (
                 <div className={styles.mapRow}>
                   {f.mapStatus && <span className={styles.mapStatus}>{f.mapStatus}</span>}
-                  <button
-                    type="button"
-                    className={styles.btnRetry}
-                    onClick={() => void handleReadMaps(f.name)}
-                    disabled={f.readingMaps}
-                  >
-                    Re-scan maps
-                  </button>
+                  {/* Only when something failed: maps are otherwise read once, automatically. */}
+                  {f.canRetry && !f.readingMaps && (
+                    <button type="button" className={styles.btnRetry} onClick={() => void handleReadMaps(f.name)}>
+                      Try again
+                    </button>
+                  )}
                 </div>
+              )}
+              {f.indexStatus === 'indexed' && hasMapsToRead(f.name) && mapChoices && !f.readingMaps && (
+                <MapLinkChoices
+                  campaignId={campaignId}
+                  fileName={f.name}
+                  data={mapChoices}
+                  onChanged={() => void refreshMapChoices()}
+                />
               )}
               {f.indexStatus === 'error' && (
                 <div className={styles.statusErrorRow}>
@@ -503,14 +612,42 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
         <p className={styles.placeholder}>No modules or files uploaded yet.</p>
       )}
 
+      {pendingImage && (
+        <div className={styles.mapNameForm}>
+          <label className={styles.mapNameField}>
+            <span className={styles.mapNameLabel}>Map name</span>
+            <input
+              className={styles.mapNameInput}
+              value={pendingImage.mapName}
+              onChange={(e) => setPendingImage({ ...pendingImage, mapName: e.target.value })}
+            />
+          </label>
+          <p className={styles.mapNameHelp}>
+            Name the map the way the Game Master should call it, for example &quot;Level 4 Tower
+            Top&quot;. Which level is above or below another is read from the stairs and markers
+            printed on the maps. To spell out how a level connects, add a sentence to the campaign&apos;s
+            Module &amp; Campaign Info or a text upload, for example &quot;Level 4 is reached by the stairs in
+            Room 22 of Level 3.&quot;
+          </p>
+          <div className={styles.mapNameActions}>
+            <button type="button" className={styles.btnUpload} onClick={handleUploadImage}>
+              Upload Map
+            </button>
+            <button type="button" className={styles.btnRetry} onClick={() => setPendingImage(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className={styles.uploadRow}>
         <input
           type="file"
-          accept="application/pdf,text/plain,text/markdown,.pdf,.txt,.md"
+          accept="application/pdf,text/plain,text/markdown,image/png,image/jpeg,image/gif,.pdf,.txt,.md,.png,.jpg,.jpeg,.gif"
           id="campaignFileUpload"
           className={styles.fileInput}
-          onChange={(e) => void handleUpload(e)}
-          disabled={uploading}
+          onChange={handlePick}
+          disabled={uploading || pendingImage !== null}
         />
         <label htmlFor="campaignFileUpload" className={styles.btnUpload} aria-disabled={uploading}>
           {uploading ? 'Uploading…' : '+ Upload File'}

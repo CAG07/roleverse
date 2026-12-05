@@ -25,8 +25,8 @@ RoleVerse isn't a virtual tabletop and it doesn't replace one. It works alongsid
 
 ### Campaign Management
 
-- **Upload modules and rulebooks** (PDF, text, Markdown), indexed so the agents can draw on them
-- **Map reading** for uploaded modules, so the Game Master knows the map
+- **Upload modules and rulebooks** (PDF, text, Markdown) and extra maps (PNG, JPG, GIF), indexed so the agents can draw on them
+- **Map reading** for uploaded modules and map images, so the Game Master knows the map
 - **Character sheets** for each supported system, with a live Spell Book, AI-generated premade characters, and AI fill-in for unfinished sheets
 - **Session history**, with full transcripts and an AI summary of each session
 - **NPC Roster**: persistent per-campaign NPCs with disposition and known facts; the Game Master suggests new ones during play for you to add or dismiss

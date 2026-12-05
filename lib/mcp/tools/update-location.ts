@@ -41,7 +41,10 @@ import {
   clearMapPosition,
   findMapRoom,
   getMapPosition,
+  inPlayMatches,
   listCampaignMaps,
+  loadCampaignMaps,
+  mapOfPosition,
   saveMapPosition,
   type MapRoomRecord,
 } from './map-rooms';
@@ -106,28 +109,17 @@ export async function executeUpdateLocation(
   if (input.room_key?.trim()) {
     const maps = await listCampaignMaps(context.campaignId);
     const current = await getMapPosition(context.campaignId);
-    // A room number alone means a room on the map the party is already on.
-    const requestedMap = input.map_label?.trim() || current?.mapLabel;
+    const onMap = !input.map_label?.trim() ? mapOfPosition(maps, current) : undefined;
+    // A room number alone means a room on the map the party is already on,
+    // under that map's name now (the owner may have renamed it since).
+    const requestedMap = input.map_label?.trim() || onMap?.mapLabel || current?.mapLabel;
     // Without a map_label, look only on the saved file and page: two uploads
     // or pages can share a label, which findMapRoom would reject as ambiguous.
-    const savedMap =
-      !input.map_label?.trim() && current
-        ? maps.filter(
-            (m) =>
-              m.fileName === current.fileName &&
-              m.pageNumber === current.pageNumber &&
-              m.mapLabel === current.mapLabel
-          )
-        : [];
+    const savedMap = onMap ? [onMap] : [];
     const found = requestedMap
       ? await findMapRoom(context.campaignId, requestedMap, input.room_key, savedMap.length > 0 ? savedMap : maps)
       : null;
-    const changesLevel =
-      !!current &&
-      !!found &&
-      (found.room.mapLabel !== current.mapLabel ||
-        found.room.fileName !== current.fileName ||
-        found.room.pageNumber !== current.pageNumber);
+    const changesLevel = !!current && !!found && found.room.mapLabel !== (mapOfPosition(maps, current)?.mapLabel ?? current.mapLabel);
 
     if (!requestedMap) {
       note =
@@ -174,11 +166,16 @@ export async function executeUpdateLocation(
   // otherwise the GM's own label drives the search as before.
   const query =
     mapRoom && !mapRoom.besideRoom ? `${mapRoom.mapLabel} room ${mapRoom.roomKey}` : locationLabel;
-  const results = await searchCampaignPriorityContent(query, {
-    campaignId: context.campaignId,
-    sourceTypes: ['user_pdf'],
-    matchCount: 8,
-  });
+  // Only map rows from maps in play: a replaced map, or a room a newer sheet
+  // redraws, would otherwise come back as the layout.
+  const results = inPlayMatches(
+    await loadCampaignMaps(context.campaignId),
+    await searchCampaignPriorityContent(query, {
+      campaignId: context.campaignId,
+      sourceTypes: ['user_pdf'],
+      matchCount: 8,
+    })
+  );
 
   const mapLayout: UpdateLocationMatch[] = [];
   const moduleExcerpts: UpdateLocationMatch[] = [];

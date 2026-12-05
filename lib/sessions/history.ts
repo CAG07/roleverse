@@ -19,3 +19,14 @@ export function sanitizeConversationHistory(history: unknown[]): AgentMessage[] 
   const firstUser = clean.findIndex((m) => m.role === 'user');
   return firstUser === -1 ? [] : clean.slice(firstUser);
 }
+
+/**
+ * The history without the player's current message: the chat window sends the
+ * history with that message already at the end, and the agents add it again
+ * as this turn's message. Left in, it would be sent twice, and the first turn
+ * of a session would never look like one.
+ */
+export function withoutCurrentMessage(history: AgentMessage[], message: string): AgentMessage[] {
+  const last = history[history.length - 1];
+  return last && last.role === 'user' && last.content === message ? history.slice(0, -1) : history;
+}

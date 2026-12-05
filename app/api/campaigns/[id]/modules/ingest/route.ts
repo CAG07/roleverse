@@ -2,7 +2,8 @@
 // POST — index (or re-index) one uploaded module file's text from the
 // 'campaign-pdfs' Storage bucket into campaign_embeddings, so the Game Master
 // and Rules Arbiter can retrieve it (the Lore Keeper does not do RAG search).
-// Map pages are found and read afterwards through ../maps/route.ts.
+// Map pages are found and read afterwards through ../maps/route.ts; an
+// uploaded map image has no text and goes straight there.
 // DELETE — remove a file's indexed chunks, map chunks included, and its map
 // scan progress (called when the file itself is deleted from Storage, so RAG
 // content doesn't outlive its source).
@@ -12,6 +13,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { ingestCampaignPdf, deleteIndexedPdfChunks } from '@/lib/rag/ingest-campaign-pdf';
 import { deleteMapScan } from '@/lib/rag/map-scans';
 import { deleteMapImages } from '@/lib/rag/map-images';
+import { isImageMapFile } from '@/lib/rag/module-file-types';
 import { authAndCampaign, downloadModuleFile } from '@/lib/campaigns/module-file-access';
 import { consumeAiQuota, quotaExceededResponse } from '@/lib/usage/quota';
 import { clientErrorMessage } from '@/lib/security/client-error';
@@ -42,6 +44,9 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
   const fileName = await readFileName(request);
   if (fileName instanceof NextResponse) return fileName;
+
+  // A map image has no text to index; its map is read through ../maps.
+  if (isImageMapFile(fileName)) return NextResponse.json({ chunksIndexed: 0 });
 
   const file = await downloadModuleFile(supabase, user.id, id, fileName);
   if (file.error !== null) {

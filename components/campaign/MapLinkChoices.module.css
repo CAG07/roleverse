@@ -1,0 +1,109 @@
+.choices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.35rem;
+}
+
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.5rem;
+  background: var(--void);
+  border: 1px solid var(--gold-dim);
+}
+
+.text {
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--ivory);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.35rem;
+  font-family: var(--font-body);
+  font-size: 0.8125rem;
+  color: var(--ivory);
+  cursor: pointer;
+}
+.option input {
+  margin-top: 0.2rem;
+  accent-color: var(--gold);
+}
+
+.suggested {
+  color: var(--gold);
+}
+
+.nameField {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+.nameLabel {
+  font-family: var(--font-heading);
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ivory-dim);
+}
+.nameInput {
+  width: 100%;
+  padding: 0.25rem 0.35rem;
+  background: var(--surface-card);
+  border: 1px solid var(--void-border);
+  font-family: var(--font-body);
+  font-size: 0.8625rem;
+  color: var(--ivory);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.btnSave,
+.btnPlain {
+  align-self: flex-start;
+  padding: 0.15rem 0.45rem;
+  background: transparent;
+  font-family: var(--font-heading);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btnSave {
+  border: 1px solid var(--gold);
+  color: var(--gold);
+}
+.btnPlain {
+  border: 1px solid var(--void-border);
+  color: var(--ivory-dim);
+}
+.btnSave:disabled,
+.btnPlain:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.error {
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: 0.8125rem;
+  color: var(--crimson-bright);
+}

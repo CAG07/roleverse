@@ -51,6 +51,8 @@ export interface MapView {
   base64: string;
   /** PNG: printed maps are line art, and JPEG blurs small numbers and door marks. */
   mediaType: 'image/png';
+  /** The map's printed legend, cut from the same page, when its place is known. */
+  legend?: MapView;
 }
 
 function mapImageFolder(userId: string, campaignId: string, fileName: string): string {
@@ -134,30 +136,105 @@ export function regionViewRect(width: number, height: number, points: MapPoint[]
   return { x: h.start, y: v.start, width: h.length, height: v.length };
 }
 
-async function toView(image: Image, rect: MapRect): Promise<MapView> {
+/** A box on the page as shares of its size (0-1 from the top-left), e.g. where the legend is printed. */
+export interface MapBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** A page box in pixels, slightly enlarged so a legend's edge isn't cut, kept inside the image. */
+export function boxRect(width: number, height: number, box: MapBox): MapRect {
+  const pad = 0.01;
+  const x0 = clamp(box.x - pad, 0, 1);
+  const y0 = clamp(box.y - pad, 0, 1);
+  const x1 = clamp(box.x + box.width + pad, 0, 1);
+  const y1 = clamp(box.y + box.height + pad, 0, 1);
+  return {
+    x: Math.round(x0 * width),
+    y: Math.round(y0 * height),
+    width: Math.max(1, Math.round((x1 - x0) * width)),
+    height: Math.max(1, Math.round((y1 - y0) * height)),
+  };
+}
+
+/**
+ * The red ring that marks a room's number on a view, in the view's own pixels:
+ * the point's place inside the crop, scaled, with a radius of 3% of the view's
+ * long edge (at least 14 px). Null when the point falls outside the crop.
+ */
+export function markRing(
+  rect: MapRect,
+  scale: number,
+  imageWidth: number,
+  imageHeight: number,
+  point: MapPoint
+): { cx: number; cy: number; radius: number } | null {
+  const px = clamp(point.x, 0, 1) * imageWidth;
+  const py = clamp(point.y, 0, 1) * imageHeight;
+  if (px < rect.x || py < rect.y || px > rect.x + rect.width || py > rect.y + rect.height) return null;
+  const radius = Math.max(14, Math.round(Math.max(rect.width, rect.height) * scale * 0.03));
+  return { cx: (px - rect.x) * scale, cy: (py - rect.y) * scale, radius };
+}
+
+export interface ViewOptions {
+  /** Draw a red ring around this point (a room's number), so the model knows which room is meant. */
+  mark?: MapPoint | null;
+}
+
+/** One crop of a loaded page image as a PNG view. */
+export async function viewOf(image: Image, rect: MapRect, options: ViewOptions = {}): Promise<MapView> {
   const scale = Math.min(1, VIEW_LONG_EDGE / Math.max(rect.width, rect.height));
   const canvas = createCanvas(Math.round(rect.width * scale), Math.round(rect.height * scale));
-  canvas
-    .getContext('2d')
-    .drawImage(image, rect.x, rect.y, rect.width, rect.height, 0, 0, canvas.width, canvas.height);
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(image, rect.x, rect.y, rect.width, rect.height, 0, 0, canvas.width, canvas.height);
+  const ring = options.mark ? markRing(rect, scale, image.width, image.height, options.mark) : null;
+  if (ring) {
+    ctx.strokeStyle = 'rgba(220, 20, 20, 0.9)';
+    ctx.lineWidth = Math.max(3, Math.round(ring.radius / 6));
+    ctx.beginPath();
+    ctx.arc(ring.cx, ring.cy, ring.radius, 0, Math.PI * 2);
+    ctx.stroke();
+  }
   const png = await canvas.encode('png');
   return { base64: png.toString('base64'), mediaType: 'image/png' };
 }
 
+/** A saved map page image, loaded for cropping; null when it's missing or can't be read. */
+export async function loadPageImage(supabase: SupabaseClient, path: string): Promise<Image | null> {
+  try {
+    const { data, error } = await supabase.storage.from(MODULE_BUCKET).download(path);
+    if (error || !data) return null;
+    return await loadImage(Buffer.from(await data.arrayBuffer()));
+  } catch (err) {
+    console.warn('[map-images] Failed to load a map image:', err);
+    return null;
+  }
+}
+
+export interface LoadMapViewOptions {
+  /** Where the map's legend is printed; when given, a crop of it comes back as view.legend. */
+  legend?: MapBox | null;
+  /** Ring this point (the party's room number) on the view. */
+  mark?: MapPoint | null;
+}
+
 /**
  * A view of a saved map page: a zoomed crop around one point, a crop holding
- * several points, or the whole page when there are none. Null when the page
- * has no saved image (scanned before images were saved) or it can't be loaded.
+ * several points, or the whole page when there are none, plus a crop of the
+ * map's legend when its place is known. Null when the page has no saved image
+ * (scanned before images were saved) or it can't be loaded.
  */
 export async function loadMapView(
   supabase: SupabaseClient,
   path: string,
-  around: MapPoint | MapPoint[] | null
+  around: MapPoint | MapPoint[] | null,
+  options: LoadMapViewOptions = {}
 ): Promise<MapView | null> {
+  const image = await loadPageImage(supabase, path);
+  if (!image) return null;
   try {
-    const { data, error } = await supabase.storage.from(MODULE_BUCKET).download(path);
-    if (error || !data) return null;
-    const image = await loadImage(Buffer.from(await data.arrayBuffer()));
     const points = around === null ? [] : Array.isArray(around) ? around : [around];
     const rect: MapRect =
       points.length === 0
@@ -165,7 +242,11 @@ export async function loadMapView(
         : points.length === 1
           ? roomViewRect(image.width, image.height, points[0])
           : regionViewRect(image.width, image.height, points);
-    return await toView(image, rect);
+    const view = await viewOf(image, rect, { mark: options.mark });
+    if (options.legend) {
+      view.legend = await viewOf(image, boxRect(image.width, image.height, options.legend));
+    }
+    return view;
   } catch (err) {
     console.warn('[map-images] Failed to load a map view:', err);
     return null;

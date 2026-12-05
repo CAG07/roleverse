@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }));
 
-import { formatKnownMaps, formatPosition, matchMapLabel, normalizeRoomKey } from './map-rooms';
+import { SCAN_NOTES_HEADING, formatKnownMaps, formatPosition, matchMapLabel, normalizeRoomKey } from './map-rooms';
 
 const LABELS = ['Upper Level (UL)', 'Guard Tower Level (TL)', 'Entrance Level (EL)'];
 
@@ -37,7 +37,7 @@ describe('matchMapLabel', () => {
 describe('prompt formatting', () => {
   it('lists each map with its rooms', () => {
     expect(
-      formatKnownMaps([{ mapLabel: 'Entrance Level (EL)', roomKeys: ['1', '2', '19'], fileName: 'f.pdf', pageNumber: 35 }])
+      formatKnownMaps([{ mapLabel: 'Entrance Level (EL)', roomKeys: ['1', '2', '19'] }])
     ).toBe('- Entrance Level (EL): rooms 1, 2, 19');
   });
 
@@ -50,10 +50,13 @@ describe('prompt formatting', () => {
       content: '## Entrance Level (EL) — Room 19',
       connectsTo: ['20'],
       position: null,
+      sourceLabel: 'Entrance Level (EL)',
+      legendBox: null,
     };
     const neighbor = { ...room, roomKey: '20', content: '## Entrance Level (EL) — Room 20' };
     expect(formatPosition(room, [neighbor])).toBe(
-      'The party is in Room 19 on Entrance Level (EL).\n\n## Entrance Level (EL) — Room 19\n\n' +
+      `The party is in Room 19 on Entrance Level (EL).\n\n${SCAN_NOTES_HEADING}\n\n` +
+        '## Entrance Level (EL) — Room 19\n\n' +
         'Connected rooms on the same map:\n\n## Entrance Level (EL) — Room 20'
     );
     expect(formatPosition(room, [], true)).toContain(

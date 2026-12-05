@@ -6,21 +6,41 @@
 // up here by map label and room key instead.
 //
 // The Game Master is also shown the map itself around the party's room
-// (roomMapView), so corridors, junctions and doors the text reading missed
-// still come from the printed map.
+// (roomMapView), with the party's room number circled and the map's legend,
+// so corridors, junctions, doors and symbols come from the printed map.
+//
+// Maps are the play maps of lib/rag/map-links.ts: a later upload can add to or
+// replace a same-named map once the owner chooses, so one map can be made of
+// several scanned maps (sources), each with its own page image.
 
 import { createClient } from '@/lib/supabase/server';
-import { loadMapView, mapImagePath, type MapPoint, type MapView } from '@/lib/rag/map-images';
+import { loadMapView, mapImagePath, type MapBox, type MapPoint, type MapView } from '@/lib/rag/map-images';
+import {
+  isMapRowInPlay,
+  normalizeMapLabel,
+  normalizeRoomKey,
+  playMapOfPosition,
+  resolvePlayMaps,
+  scannedMapFromMetadata,
+  uploadedAtOf,
+  type MapLinks,
+  type PlayMap,
+  type ScannedMap,
+} from '@/lib/rag/map-links';
 
-export interface CampaignMap {
-  mapLabel: string;
-  roomKeys: string[];
+export { normalizeRoomKey };
+
+/** A map used in play. fileName and pageNumber are its first (original) upload's. */
+export interface CampaignMap extends PlayMap {
   fileName: string;
   pageNumber: number;
 }
 
 export interface MapRoomRecord {
+  /** The name the map plays under. */
   mapLabel: string;
+  /** The label the scan read for the map this room came from (its source). */
+  sourceLabel: string;
   roomKey: string;
   fileName: string;
   pageNumber: number;
@@ -28,10 +48,15 @@ export interface MapRoomRecord {
   connectsTo: string[];
   /** Where the room sits on its map page (0-1 from the top-left), if the scan recorded it. */
   position: MapPoint | null;
+  /** Where the room's map prints its legend, if the scan found it. */
+  legendBox: MapBox | null;
 }
 
 export interface MapPosition {
+  /** The name the map plays under. */
   mapLabel: string;
+  /** The scanned map's own label, when it differs from mapLabel. */
+  sourceLabel?: string;
   roomKey: string;
   fileName: string;
   pageNumber: number;
@@ -47,19 +72,7 @@ interface MapRow {
   metadata: Record<string, unknown>;
 }
 
-/** "Room 19", "19.", " 19? " → "19"; letters compare case-insensitively. */
-export function normalizeRoomKey(key: string): string {
-  return key
-    .trim()
-    .toLowerCase()
-    .replace(/^(room|area)\s+/, '')
-    .replace(/[.?]+$/, '')
-    .trim();
-}
-
-function normalizeLabel(label: string): string {
-  return label.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-}
+const normalizeLabel = normalizeMapLabel;
 
 /** Abbreviation printed in parentheses, e.g. "Entrance Level (EL)" → "el". */
 function labelAbbreviation(label: string): string | null {
@@ -89,69 +102,143 @@ export function matchMapLabel(requested: string, mapLabels: string[]): string | 
   return partial.length === 1 ? partial[0] : null;
 }
 
-function toCampaignMap(row: MapRow): CampaignMap | null {
-  const m = row.metadata;
-  if (typeof m.mapLabel !== 'string' || typeof m.title !== 'string') return null;
-  return {
-    mapLabel: m.mapLabel,
-    roomKeys: Array.isArray(m.roomKeys) ? m.roomKeys.map(String) : [],
-    fileName: m.title,
-    pageNumber: Number(m.pageNumber),
-  };
-}
-
 function toPoint(value: unknown): MapPoint | null {
   if (typeof value !== 'object' || value === null) return null;
   const { x, y } = value as Record<string, unknown>;
   return typeof x === 'number' && typeof y === 'number' ? { x, y } : null;
 }
 
-function toRoomRecord(row: MapRow): MapRoomRecord | null {
+function toRoomRecord(row: MapRow, map: PlayMap): MapRoomRecord | null {
   const m = row.metadata;
   if (typeof m.mapLabel !== 'string' || typeof m.roomKey !== 'string' || typeof m.title !== 'string') {
     return null;
   }
+  const pageNumber = Number(m.pageNumber);
+  const source = map.sources.find(
+    (s) => s.fileName === m.title && s.pageNumber === pageNumber && s.mapLabel === m.mapLabel
+  );
   return {
-    mapLabel: m.mapLabel,
+    mapLabel: map.mapLabel,
+    sourceLabel: m.mapLabel,
     roomKey: m.roomKey,
     fileName: m.title,
-    pageNumber: Number(m.pageNumber),
+    pageNumber,
     content: row.content,
     connectsTo: Array.isArray(m.connectsTo) ? m.connectsTo.map(String) : [],
     position: toPoint(m.position),
+    legendBox: source?.legendBox ?? null,
   };
 }
 
-/** Every map read from this campaign's uploads (one entry per map, not per page). */
-export async function listCampaignMaps(campaignId: string): Promise<CampaignMap[]> {
-  const supabase = await createClient();
-  const { data, error } = await supabase
-    .from('campaign_embeddings')
-    .select('content, metadata')
-    .eq('campaign_id', campaignId)
-    .eq('source_type', 'user_pdf')
-    .eq('metadata->>category', 'map_layout')
-    .eq('metadata->>mapOverview', 'true');
-  if (error || !data) return [];
-  return (data as MapRow[])
-    .map(toCampaignMap)
-    .filter((m): m is CampaignMap => m !== null)
-    .sort((a, b) => a.pageNumber - b.pageNumber);
+/** Each file's first scan time and map choices; without the choices if they can't be read. */
+async function loadScanInfo(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  campaignId: string
+): Promise<{ uploadedAt: Map<string, string>; links: Record<string, MapLinks> }> {
+  const uploadedAt = new Map<string, string>();
+  const links: Record<string, MapLinks> = {};
+  type ScanRow = { file_name: string; created_at: string; map_links?: unknown };
+  const withLinks = await supabase
+    .from('module_map_scans')
+    .select('file_name, created_at, map_links')
+    .eq('campaign_id', campaignId);
+  // Before the map_links column exists: play every map on its own.
+  const rows: ScanRow[] = withLinks.error
+    ? (((await supabase.from('module_map_scans').select('file_name, created_at').eq('campaign_id', campaignId))
+        .data ?? []) as ScanRow[])
+    : ((withLinks.data ?? []) as ScanRow[]);
+  for (const row of rows) {
+    uploadedAt.set(row.file_name, row.created_at);
+    if (typeof row.map_links === 'object' && row.map_links !== null) links[row.file_name] = row.map_links as MapLinks;
+  }
+  return { uploadedAt, links };
 }
 
-async function fetchRoomsOnMap(campaignId: string, map: Pick<CampaignMap, 'mapLabel' | 'fileName' | 'pageNumber'>) {
+/**
+ * Every map used in play in this campaign: the scanned maps with the owner's
+ * add/replace/separate choices applied (lib/rag/map-links.ts). Empty when
+ * the maps can't be loaded; see loadCampaignMaps to tell that apart.
+ */
+export async function listCampaignMaps(campaignId: string): Promise<CampaignMap[]> {
+  return (await loadCampaignMaps(campaignId)) ?? [];
+}
+
+/** The maps in play, or null when they couldn't be loaded (a query failed). */
+export async function loadCampaignMaps(campaignId: string): Promise<CampaignMap[] | null> {
   const supabase = await createClient();
-  const { data, error } = await supabase
-    .from('campaign_embeddings')
-    .select('content, metadata')
-    .eq('campaign_id', campaignId)
-    .eq('source_type', 'user_pdf')
-    .eq('metadata->>category', 'map_layout')
-    .eq('metadata->>title', map.fileName)
-    .eq('metadata->>pageNumber', String(map.pageNumber))
-    .eq('metadata->>mapLabel', map.mapLabel);
-  if (error || !data) return [];
-  return (data as MapRow[]).map(toRoomRecord).filter((r): r is MapRoomRecord => r !== null);
+  const [{ data, error }, scans] = await Promise.all([
+    supabase
+      .from('campaign_embeddings')
+      .select('content, metadata')
+      .eq('campaign_id', campaignId)
+      .eq('source_type', 'user_pdf')
+      .eq('metadata->>category', 'map_layout')
+      .eq('metadata->>mapOverview', 'true'),
+    loadScanInfo(supabase, campaignId),
+  ]);
+  if (error || !data) return null;
+  const scanned = (data as MapRow[])
+    .map((row) => {
+      const fileName = String(row.metadata.title);
+      // Upload time from the storage name; the first scan time only as a fallback.
+      const fallback = scans.uploadedAt.get(fileName) ?? new Date(0).toISOString();
+      return scannedMapFromMetadata(row.metadata, uploadedAtOf(fileName, fallback));
+    })
+    .filter((m): m is ScannedMap => m !== null);
+  return resolvePlayMaps(scanned, scans.links).playMaps.map((map) => {
+    const original = map.sources[map.sources.length - 1];
+    return { ...map, fileName: original.fileName, pageNumber: original.pageNumber };
+  });
+}
+
+/**
+ * Keeps only search matches that are part of the maps in play: map rows from
+ * a replaced map, or a room a newer sheet of the same map redraws, are left
+ * out. Non-map matches pass through, and everything passes when the maps
+ * couldn't be loaded (null): better the unfiltered text than none this turn.
+ */
+export function inPlayMatches<T extends { metadata: Record<string, unknown> }>(
+  maps: CampaignMap[] | null,
+  matches: T[]
+): T[] {
+  if (maps === null) return matches;
+  return matches.filter((m) => m.metadata?.category !== 'map_layout' || isMapRowInPlay(maps, m.metadata));
+}
+
+/** The play map a saved position is on, or undefined. */
+export function mapOfPosition(maps: CampaignMap[], position: MapPosition | null): CampaignMap | undefined {
+  return position ? ((playMapOfPosition(maps, position) as CampaignMap | null) ?? undefined) : undefined;
+}
+
+/** Every room of a play map. Where two of its sources have a room number, the newer one's room is used. */
+async function fetchRoomsOnMap(campaignId: string, map: CampaignMap): Promise<MapRoomRecord[]> {
+  const supabase = await createClient();
+  const perSource = await Promise.all(
+    map.sources.map(async (source) => {
+      const { data, error } = await supabase
+        .from('campaign_embeddings')
+        .select('content, metadata')
+        .eq('campaign_id', campaignId)
+        .eq('source_type', 'user_pdf')
+        .eq('metadata->>category', 'map_layout')
+        .eq('metadata->>title', source.fileName)
+        .eq('metadata->>pageNumber', String(source.pageNumber))
+        .eq('metadata->>mapLabel', source.mapLabel);
+      if (error || !data) return [];
+      return (data as MapRow[])
+        .map((row) => toRoomRecord(row, map))
+        .filter((r): r is MapRoomRecord => r !== null);
+    })
+  );
+  const seen = new Set<string>();
+  const rooms: MapRoomRecord[] = [];
+  for (const room of perSource.flat()) {
+    const key = normalizeRoomKey(room.roomKey);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rooms.push(room);
+  }
+  return rooms;
 }
 
 /**
@@ -203,6 +290,7 @@ export async function saveMapPosition(
   const supabase = await createClient();
   const position: MapPosition = {
     mapLabel: room.mapLabel,
+    ...(room.sourceLabel !== room.mapLabel ? { sourceLabel: room.sourceLabel } : {}),
     roomKey: room.roomKey,
     fileName: room.fileName,
     pageNumber: room.pageNumber,
@@ -229,9 +317,12 @@ export async function clearMapPosition(campaignId: string): Promise<void> {
 }
 
 /** "Known maps" prompt lines: each map's label and its room keys. */
-export function formatKnownMaps(maps: CampaignMap[]): string {
+export function formatKnownMaps(maps: Pick<CampaignMap, 'mapLabel' | 'roomKeys'>[]): string {
   return maps.map((m) => `- ${m.mapLabel}: rooms ${m.roomKeys.join(', ')}`).join('\n');
 }
+
+export const SCAN_NOTES_HEADING =
+  'Scan notes (a machine reading of the map; where the map picture shows something different, the picture is right):';
 
 /**
  * The party's current room (or the room they are beside, in an unnumbered
@@ -246,9 +337,9 @@ export function formatPosition(
   const where = beside
     ? `The party is in an unnumbered spot (an entrance, corridor or junction) beside Room ${room.roomKey} on ` +
       `${room.mapLabel}, not inside the room${spot ? `: ${spot}` : ''}. Find that spot on the map picture ` +
-      'around the room; the picture does not mark it.'
+      'around the room (the red circle marks the room\'s number, not the spot).'
     : `The party is in Room ${room.roomKey} on ${room.mapLabel}.`;
-  const lines = [where, '', room.content];
+  const lines = [where, '', SCAN_NOTES_HEADING, '', room.content];
   if (neighbors.length > 0) {
     lines.push('', 'Connected rooms on the same map:', '', neighbors.map((n) => n.content).join('\n\n'));
   }
@@ -257,12 +348,22 @@ export function formatPosition(
 
 /**
  * The map around a room: a zoomed crop of its saved page image centred on the
- * room, or the whole page when the scan didn't record where the room is. Null
- * when the page has no saved image (scanned before images were saved).
+ * room with its number circled, or the whole page when the scan didn't record
+ * where the room is, plus the map's legend when its place is known and
+ * includeLegend is set. Null when the page has no saved image (scanned before
+ * images were saved).
  */
-export async function roomMapView(userId: string, campaignId: string, room: MapRoomRecord): Promise<MapView | null> {
+export async function roomMapView(
+  userId: string,
+  campaignId: string,
+  room: MapRoomRecord,
+  includeLegend = true
+): Promise<MapView | null> {
   const supabase = await createClient();
-  return loadMapView(supabase, mapImagePath(userId, campaignId, room.fileName, room.pageNumber), room.position);
+  return loadMapView(supabase, mapImagePath(userId, campaignId, room.fileName, room.pageNumber), room.position, {
+    legend: includeLegend ? room.legendBox : null,
+    mark: room.position,
+  });
 }
 
 /** A whole map page's saved image, or null if it has none. */
@@ -282,15 +383,20 @@ export interface MapRegionView {
   roomKeys: string[];
   /** Asked-for rooms that aren't on the map, or whose place on the page the scan didn't record. */
   missing: string[];
+  /** Asked-for rooms printed on another sheet of this map (another upload), not in this view. */
+  otherSheet: string[];
+  /** How many sheets (uploads) the map is made of. */
+  sheets: number;
   view: MapView;
 }
 
 /**
  * A view of part of a map for the Game Master's viewMap tool: the area holding
- * the given rooms, or the whole map when no rooms are given (or none of them
- * have a recorded place). The map is the requested label, or the map the
- * party is on. Returns a note instead when the map can't be identified or has
- * no saved image.
+ * the given rooms, or the whole map when no rooms are given (or any of them
+ * have no recorded place), with the map's legend. The map is the requested
+ * label, or the map the party is on. A map made of several uploads shows the
+ * sheet holding the first room found (or its original sheet). Returns a note
+ * instead when the map can't be identified or has no saved image.
  */
 export async function regionMapView(
   userId: string,
@@ -306,40 +412,52 @@ export async function regionMapView(
     map = label ? maps.find((m) => m.mapLabel === label) : undefined;
     if (!map) return { note: `No map matches "${requestedMap}". Known maps: ${known}.` };
   } else {
-    const position = await getMapPosition(campaignId);
-    map = position
-      ? maps.find(
-          (m) =>
-            m.fileName === position.fileName &&
-            m.pageNumber === position.pageNumber &&
-            m.mapLabel === position.mapLabel
-        )
-      : undefined;
+    map = mapOfPosition(maps, await getMapPosition(campaignId));
     if (!map) return { note: `The party has no saved map position; pass map_label. Known maps: ${known}.` };
   }
 
   const rooms = roomKeys.length > 0 ? await fetchRoomsOnMap(campaignId, map) : [];
+  const requested = roomKeys.map((key) => ({
+    key,
+    room: rooms.find((r) => normalizeRoomKey(r.roomKey) === normalizeRoomKey(key)),
+  }));
+  const sheet = requested.find((r) => r.room)?.room ?? null;
+  const fileName = sheet?.fileName ?? map.fileName;
+  const pageNumber = sheet?.pageNumber ?? map.pageNumber;
+  const source = map.sources.find((s) => s.fileName === fileName && s.pageNumber === pageNumber);
+
   const found: MapRoomRecord[] = [];
   const missing: string[] = [];
-  for (const key of roomKeys) {
-    const room = rooms.find((r) => normalizeRoomKey(r.roomKey) === normalizeRoomKey(key));
-    if (room?.position) found.push(room);
+  const otherSheet: string[] = [];
+  for (const { key, room } of requested) {
+    if (room && (room.fileName !== fileName || room.pageNumber !== pageNumber)) otherSheet.push(key);
+    else if (room?.position) found.push(room);
     else missing.push(key);
   }
 
   const supabase = await createClient();
   const view = await loadMapView(
     supabase,
-    mapImagePath(userId, campaignId, map.fileName, map.pageNumber),
+    mapImagePath(userId, campaignId, fileName, pageNumber),
     // Any requested room without a recorded place gets the full page, so it
     // can't fall outside a crop around the others.
-    found.length > 0 && missing.length === 0 ? found.map((r) => r.position!) : null
+    found.length > 0 && missing.length === 0 ? found.map((r) => r.position!) : null,
+    { legend: source?.legendBox ?? null }
   );
   if (!view) return { note: `${map.mapLabel} has no saved map image. Re-scan maps on the module to add it.` };
-  return { mapLabel: map.mapLabel, roomKeys: found.map((r) => r.roomKey), missing, view };
+  return {
+    mapLabel: map.mapLabel,
+    roomKeys: found.map((r) => r.roomKey),
+    missing,
+    otherSheet,
+    sheets: map.sources.length,
+    view,
+  };
 }
 
 export interface MapContext {
+  /** The maps in play this turn; null when they couldn't be loaded. */
+  maps: CampaignMap[] | null;
   knownMaps: string;
   currentPosition: string;
   /** The map around the party's room, shown to the Game Master with the player's message. */
@@ -350,30 +468,28 @@ export interface MapContext {
  * Everything the Game Master needs about maps for one turn: the list of known
  * maps and, if one is saved, the party's current room with its neighbours and
  * a view of the map around it. Empty for a campaign with no maps.
+ *
+ * includeLegend: whether the view carries the map's legend. The Game Master
+ * asks for it on a session's first turn; a move (updateLocation) brings it
+ * again, so later turns skip it and stay a little cheaper.
  */
-export async function fetchMapContext(campaignId: string, userId: string): Promise<MapContext> {
-  const empty: MapContext = { knownMaps: '', currentPosition: '', currentView: null };
+export async function fetchMapContext(campaignId: string, userId: string, includeLegend = true): Promise<MapContext> {
+  const empty: MapContext = { maps: [], knownMaps: '', currentPosition: '', currentView: null };
   try {
-    const maps = await listCampaignMaps(campaignId);
+    const maps = await loadCampaignMaps(campaignId);
+    if (maps === null) return { ...empty, maps: null };
     if (maps.length === 0) return empty;
 
-    // Restore on the exact map it was saved on (same file, page, and label), so
-    // a duplicate label in another upload can't make it ambiguous, and deleting
-    // that upload can't move the party onto a different map.
+    // Restore on the map holding the exact scanned map it was saved on, so a
+    // duplicate name in another upload can't make it ambiguous.
     const position = await getMapPosition(campaignId);
-    const savedMap = position
-      ? maps.find(
-          (m) =>
-            m.fileName === position.fileName &&
-            m.pageNumber === position.pageNumber &&
-            m.mapLabel === position.mapLabel
-        )
-      : undefined;
+    const savedMap = mapOfPosition(maps, position);
     const found =
       position && savedMap ? await findMapRoom(campaignId, savedMap.mapLabel, position.roomKey, [savedMap]) : null;
-    const view = found ? await roomMapView(userId, campaignId, found.room) : null;
+    const view = found ? await roomMapView(userId, campaignId, found.room, includeLegend) : null;
 
     return {
+      maps,
       knownMaps: formatKnownMaps(maps),
       currentPosition: found ? formatPosition(found.room, found.neighbors, position?.beside === true, position?.spot) : '',
       currentView:
@@ -381,6 +497,6 @@ export async function fetchMapContext(campaignId: string, userId: string): Promi
     };
   } catch (err) {
     console.warn('[map-rooms] Failed to load map context:', err);
-    return empty;
+    return { ...empty, maps: null };
   }
 }
