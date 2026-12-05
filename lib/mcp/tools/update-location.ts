@@ -37,6 +37,7 @@
 import { searchCampaignPriorityContent } from '@/lib/rag/search-campaign-priority';
 import { createClient } from '@/lib/supabase/server';
 import { generateLocationSeed } from './generate-location-seed';
+import { findRoomKeyText } from './room-key';
 import {
   clearMapPosition,
   findMapRoom,
@@ -67,6 +68,8 @@ export interface MapRoomResult {
   roomKey: string;
   /** True when the party is beside this room in an unnumbered spot, not inside it. */
   besideRoom?: boolean;
+  /** The module's own entry for the room ("14. This open area is…"), when found. Canon; reveal secrets only as play uncovers them. */
+  moduleEntry?: string;
   room: string;
   connectedRooms: string[];
 }
@@ -143,7 +146,9 @@ export async function executeUpdateLocation(
       if (beside) await saveMapPosition(context.campaignId, found.room, true, locationLabel);
       else await saveMapPosition(context.campaignId, found.room, false);
       mapRoomRecord = found.room;
+      const moduleEntry = await findRoomKeyText(context.campaignId, found.room);
       mapRoom = {
+        ...(moduleEntry ? { moduleEntry } : {}),
         mapLabel: found.room.mapLabel,
         roomKey: found.room.roomKey,
         ...(beside ? { besideRoom: true } : {}),

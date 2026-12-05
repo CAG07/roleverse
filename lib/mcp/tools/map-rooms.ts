@@ -15,6 +15,7 @@
 
 import { createClient } from '@/lib/supabase/server';
 import { loadMapView, mapImagePath, type MapBox, type MapPoint, type MapView } from '@/lib/rag/map-images';
+import { findRoomKeyText } from './room-key';
 import {
   isMapRowInPlay,
   normalizeMapLabel,
@@ -324,22 +325,30 @@ export function formatKnownMaps(maps: Pick<CampaignMap, 'mapLabel' | 'roomKeys'>
 export const SCAN_NOTES_HEADING =
   'Scan notes (a machine reading of the map; where the map picture shows something different, the picture is right):';
 
+export const ROOM_KEY_HEADING =
+  "The module's own entry for this room (canon: describe what the party can see from it, and reveal hidden " +
+  'things, secrets and treasure only as play uncovers them):';
+
 /**
  * The party's current room (or the room they are beside, in an unnumbered
- * entrance or corridor) and the rooms it connects to, for the prompt.
+ * entrance or corridor), the module's own entry for it when found, and the
+ * rooms it connects to, for the prompt.
  */
 export function formatPosition(
   room: MapRoomRecord,
   neighbors: MapRoomRecord[],
   beside = false,
-  spot?: string
+  spot?: string,
+  keyText?: string | null
 ): string {
   const where = beside
     ? `The party is in an unnumbered spot (an entrance, corridor or junction) beside Room ${room.roomKey} on ` +
       `${room.mapLabel}, not inside the room${spot ? `: ${spot}` : ''}. Find that spot on the map picture ` +
       'around the room (the red circle marks the room\'s number, not the spot).'
     : `The party is in Room ${room.roomKey} on ${room.mapLabel}.`;
-  const lines = [where, '', SCAN_NOTES_HEADING, '', room.content];
+  const lines = [where];
+  if (keyText) lines.push('', ROOM_KEY_HEADING, '', keyText);
+  lines.push('', SCAN_NOTES_HEADING, '', room.content);
   if (neighbors.length > 0) {
     lines.push('', 'Connected rooms on the same map:', '', neighbors.map((n) => n.content).join('\n\n'));
   }
@@ -486,12 +495,19 @@ export async function fetchMapContext(campaignId: string, userId: string, includ
     const savedMap = mapOfPosition(maps, position);
     const found =
       position && savedMap ? await findMapRoom(campaignId, savedMap.mapLabel, position.roomKey, [savedMap]) : null;
-    const view = found ? await roomMapView(userId, campaignId, found.room, includeLegend) : null;
+    const [view, keyText] = found
+      ? await Promise.all([
+          roomMapView(userId, campaignId, found.room, includeLegend),
+          findRoomKeyText(campaignId, found.room),
+        ])
+      : [null, null];
 
     return {
       maps,
       knownMaps: formatKnownMaps(maps),
-      currentPosition: found ? formatPosition(found.room, found.neighbors, position?.beside === true, position?.spot) : '',
+      currentPosition: found
+        ? formatPosition(found.room, found.neighbors, position?.beside === true, position?.spot, keyText)
+        : '',
       currentView:
         found && view ? { mapLabel: found.room.mapLabel, roomKey: found.room.roomKey, view } : null,
     };

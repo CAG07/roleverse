@@ -17,6 +17,7 @@ import { createClient } from '@/lib/supabase/server';
 import { MAX_MESSAGE_LENGTH, MESSAGE_DAILY_LIMIT } from '@/lib/sessions/rate-limit';
 import { buildTranscriptEntries } from '@/lib/sessions/build-transcript-entry';
 import { sanitizeConversationHistory, withoutCurrentMessage } from '@/lib/sessions/history';
+import { createLabelStripper } from '@/lib/sessions/agent-label';
 import { clientErrorMessage } from '@/lib/security/client-error';
 
 // Register MCP tools on module load (runs once per cold start)
@@ -34,7 +35,10 @@ export async function POST(
 ) {
   const { sessionId } = await params;
   // When the player sent the message (the reply's entry gets the time it finished).
-  const receivedAt = new Date().toISOString();
+  const receivedMs = Date.now();
+  const receivedAt = new Date(receivedMs).toISOString();
+  // Where the time goes before the first word appears (logged once per reply).
+  const timing: { routed: number; firstText: number | null } = { routed: receivedMs, firstText: null };
 
   // --- Auth ---
   const supabase = await createClient();
@@ -131,6 +135,7 @@ export async function POST(
     routeMessage(message),
     buildPartyContext(session.campaign_id as string),
   ]);
+  timing.routed = Date.now();
   console.log(`[router] "${message.slice(0, 80)}" -> ${agentRole}`);
 
   // --- Build MCP context ---
@@ -198,13 +203,26 @@ export async function POST(
         }
 
         // --- Stream tokens (manual iteration to capture the generator's return value) ---
+        // An agent label the model copied from the history ("[Game Master] …")
+        // is removed before anything is shown or saved.
+        const labels = createLabelStripper();
+        const sendText = (text: string) => {
+          if (!text) return;
+          if (!fullContent) timing.firstText = Date.now();
+          fullContent += text;
+          emit('token', { text });
+        };
         const iterator = agentGen[Symbol.asyncIterator]();
         let step = await iterator.next();
         while (!step.done) {
-          fullContent += step.value;
-          emit('token', { text: step.value });
+          sendText(labels.push(step.value));
           step = await iterator.next();
         }
+        sendText(labels.flush());
+        console.info(
+          `[timing] ${agentRole}: routing ${timing.routed - receivedMs}ms, first text after ` +
+            `${timing.firstText ? timing.firstText - receivedMs : '-'}ms, whole reply ${Date.now() - receivedMs}ms`
+        );
 
         const result = step.value;
         if (result.flaggedNpcs?.length) {

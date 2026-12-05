@@ -37,7 +37,8 @@ export function getMultiAgentContextSection(
 
   section.push(
     'history prefixed with [Game Master], [Rules Arbiter], or [Lore Keeper]',
-    'were produced by those agents — not necessarily by you.'
+    'were produced by those agents — not necessarily by you. Those labels are added to the',
+    'history only; never begin your own reply with one.'
   );
 
   if (additionalHistoryLine) {

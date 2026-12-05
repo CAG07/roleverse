@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }));
 
-import { SCAN_NOTES_HEADING, formatKnownMaps, formatPosition, matchMapLabel, normalizeRoomKey } from './map-rooms';
+import { ROOM_KEY_HEADING, SCAN_NOTES_HEADING, formatKnownMaps, formatPosition, matchMapLabel, normalizeRoomKey } from './map-rooms';
 
 const LABELS = ['Upper Level (UL)', 'Guard Tower Level (TL)', 'Entrance Level (EL)'];
 
@@ -62,6 +62,9 @@ describe('prompt formatting', () => {
     expect(formatPosition(room, [], true)).toContain(
       'in an unnumbered spot (an entrance, corridor or junction) beside Room 19'
     );
+    const withEntry = formatPosition(room, [], false, undefined, '19. A guard room with two cots.');
+    expect(withEntry).toContain(`${ROOM_KEY_HEADING}\n\n19. A guard room with two cots.`);
+    expect(withEntry.indexOf(ROOM_KEY_HEADING)).toBeLessThan(withEntry.indexOf(SCAN_NOTES_HEADING));
     expect(formatPosition(room, [], true, 'corridor south of Room 19')).toContain(
       'not inside the room: corridor south of Room 19.'
     );
