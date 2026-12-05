@@ -75,6 +75,7 @@ export async function saveMapPageImage(
 ): Promise<void> {
   // Remove first: the bucket has no update policy, so an upsert can't overwrite.
   await supabase.storage.from(MODULE_BUCKET).remove([path]);
+  forgetViews(path);
   const { error } = await supabase.storage
     .from(MODULE_BUCKET)
     .upload(path, png, { contentType: 'image/png' });
@@ -231,6 +232,40 @@ export async function loadMapView(
   path: string,
   around: MapPoint | MapPoint[] | null,
   options: LoadMapViewOptions = {}
+): Promise<MapView | null> {
+  // The same view is asked for turn after turn while the party stays put:
+  // reuse it rather than downloading and cropping the page again. The path
+  // holds the owner's folder, so a view is only ever reused for its own owner.
+  const key = JSON.stringify([path, around, options.legend ?? null, options.mark ?? null]);
+  const cached = viewCache.get(key);
+  if (cached && Date.now() - cached.at < VIEW_CACHE_MS) return cached.view;
+
+  const view = await renderMapView(supabase, path, around, options);
+  if (view) {
+    if (viewCache.size >= VIEW_CACHE_MAX) viewCache.delete(viewCache.keys().next().value!);
+    viewCache.set(key, { view, at: Date.now() });
+  }
+  return view;
+}
+
+/** Finished map views reused for a short while, so a turn in the same room skips the download and crop. */
+const viewCache = new Map<string, { view: MapView; at: number }>();
+const VIEW_CACHE_MS = 10 * 60 * 1000;
+/** A few MB each; enough for a handful of parties in play at once. */
+const VIEW_CACHE_MAX = 8;
+
+/** Forgets cached views of one page, when its image is replaced by a new scan. */
+function forgetViews(path: string): void {
+  for (const key of viewCache.keys()) {
+    if ((JSON.parse(key) as unknown[])[0] === path) viewCache.delete(key);
+  }
+}
+
+async function renderMapView(
+  supabase: SupabaseClient,
+  path: string,
+  around: MapPoint | MapPoint[] | null,
+  options: LoadMapViewOptions
 ): Promise<MapView | null> {
   const image = await loadPageImage(supabase, path);
   if (!image) return null;

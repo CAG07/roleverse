@@ -26,6 +26,7 @@ import {
 } from '../tools/map-rooms';
 import { fetchMapChangeNotes, formatUploadDate, uploadDateOf } from '../tools/module-canon';
 import { createLabelStripper } from '@/lib/sessions/agent-label';
+import { gameMasterOutputConfig } from './effort';
 import { displayFileName } from '@/lib/rag/map-links';
 import type { MapView } from '@/lib/rag/map-images';
 import type { UpdateLocationInput } from '../tools/update-location';
@@ -56,10 +57,10 @@ const MODEL = getRequiredModel();
 /** Output limit, thinking included: current models think before answering
  * (tracing a route on a map, for example), and that thinking counts here. */
 const MAX_TOKENS = 16_000;
-/** Medium effort: enough thinking to read a map and keep directions right,
- * at about half the thinking tokens of high effort. Every turn is billed to
- * the app's one API key, so this is the main lever on running cost. */
-const OUTPUT_CONFIG = { effort: 'medium' } as const;
+/** How much the Game Master thinks before replying: medium by default, since
+ * it reads the printed map every turn (see effort.ts; ANTHROPIC_GM_EFFORT
+ * changes it). */
+const OUTPUT_CONFIG = gameMasterOutputConfig();
 /** Most tool rounds in one reply. Each round resends the whole request (map
  * pictures included), so a model that keeps calling tools can't run up cost;
  * after this many, the next call may not use tools and must answer. */
@@ -111,7 +112,10 @@ const UPDATE_LOCATION_TOOL: Anthropic.Messages.Tool = {
   name: 'updateLocation',
   description:
     'Call this once when the party moves to a genuinely new area (not on every turn, and not ' +
-    'for a return visit to an already-established area). Compose a short label for where the ' +
+    'for a return visit to an already-established area). Never call it when the party stays ' +
+    'where they are: rolls, searches, opening or failing to open a door, fighting or talking in ' +
+    'place are not moves; the current position and its map picture are already in front of you. ' +
+    'Each call delays the reply by several seconds. Compose a short label for where the ' +
     'party now is in your own words (e.g. "entrance courtyard", "room 12", "the old watchtower") ' +
     "rather than reusing the player's exact wording. If the campaign has an uploaded module, " +
     'this does a fresh, targeted search of it for that specific area, including any confirmed ' +
@@ -594,7 +598,9 @@ function buildGameMasterSystem(
     '  on, or fall back to your normal retrieval. Never mention the tool or state the page',
     '  number back to the player.',
     '- When the party moves to a genuinely new area, call the updateLocation tool once with a',
-    '  short label for where they now are, composed in your own words. When they enter a',
+    '  short label for where they now are, composed in your own words. Do not call it when they',
+    '  act where they already are (a roll, a search, trying a door that stays shut): their',
+    '  position and its map picture are already in this turn. When they enter a',
     '  numbered or lettered room on one of the Known Maps below, also pass room_key exactly as',
     '  listed there (and map_label with level_change only when stairs or similar took them to a',
     '  different level), so the room is looked up exactly and saved as their position. In an',
@@ -871,10 +877,19 @@ export function buildGameMasterMessages(
   );
   const userBlocks: Anthropic.Messages.ContentBlockParam[] =
     typeof userContent === 'string' ? [{ type: 'text', text: userContent }] : userContent;
-  messages.push({
-    role: 'user',
-    content: turnContext ? [{ type: 'text', text: turnContext }, ...userBlocks] : userContent,
-  });
+  // This turn is cached too (reference material, map picture and message):
+  // when the Game Master calls a tool, the follow-up call reads all of it from
+  // the cache instead of sending it again.
+  if (!turnContext) {
+    messages.push({ role: 'user', content: userContent });
+    return messages;
+  }
+  const turnBlocks: Anthropic.Messages.ContentBlockParam[] = [{ type: 'text', text: turnContext }, ...userBlocks];
+  const last = turnBlocks[turnBlocks.length - 1];
+  if (last.type === 'text' || last.type === 'image') {
+    turnBlocks[turnBlocks.length - 1] = { ...last, cache_control: { type: 'ephemeral' } };
+  }
+  messages.push({ role: 'user', content: turnBlocks });
   return messages;
 }
 
@@ -1217,6 +1232,28 @@ function formatTimes(times: Record<string, number>): string {
  * request: cached system blocks, the full cached history, then this turn's
  * reference material with the player's message.
  */
+export type GameMasterPreparation = ReturnType<typeof prepareGameMasterRequest>;
+
+/**
+ * Starts a Game Master turn's lookups before the router has decided who
+ * answers (most messages go to the Game Master), so routing and lookups
+ * overlap. The result is passed to streamGameMasterAgent; if another agent
+ * answers, it is simply dropped (the lookups only read). Never rejects: a
+ * failure is raised again when the Game Master uses it.
+ */
+export function prepareGameMasterTurn(
+  message: string,
+  context: MCPContext,
+  conversationHistory: AgentMessage[],
+  partyContext: Promise<string | null>
+): GameMasterPreparation {
+  const prepared = partyContext.then((party) =>
+    prepareGameMasterRequest(message, context, conversationHistory, party)
+  );
+  prepared.catch(() => {}); // used or dropped later; never an unhandled rejection
+  return prepared;
+}
+
 async function prepareGameMasterRequest(
   message: string,
   context: MCPContext,
@@ -1312,7 +1349,9 @@ export async function* streamGameMasterAgent(
   message: string,
   context: MCPContext,
   conversationHistory: AgentMessage[] = [],
-  partyContext: string | null = null
+  partyContext: string | null = null,
+  /** Lookups already started while the message was being routed (prepareGameMasterTurn). */
+  prepared?: GameMasterPreparation
 ): AsyncGenerator<string, AgentStreamResult, undefined> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) throw new Error('ANTHROPIC_API_KEY environment variable is not set');
@@ -1320,7 +1359,7 @@ export async function* streamGameMasterAgent(
   const client = new Anthropic({ apiKey });
 
   const { systemPrompt, tools, messages, allNpcs, allCharacters, moduleMatches, lookups } =
-    await prepareGameMasterRequest(message, context, conversationHistory, partyContext);
+    await (prepared ?? prepareGameMasterRequest(message, context, conversationHistory, partyContext));
 
   let fullContent = '';
   const mcpToolCalls: MCPToolCall[] = [];

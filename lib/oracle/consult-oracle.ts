@@ -18,6 +18,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { searchCampaignPriorityContent, type CampaignPriorityMatch } from '@/lib/rag/search-campaign-priority';
 import { parseDiceNotation, rollDice } from '@/lib/mcp/tools/roll-dice';
+import { agentOutputConfig } from '@/lib/mcp/agents/effort';
 
 /** Rolling-daily-cap on BYOO consultations (real Anthropic API cost, unlike
  *  the built-in Flux Oracle, which is free/local and uncapped). Tunable. */
@@ -140,6 +141,7 @@ export async function runOracleConsult(params: {
   let response = await client.messages.create({
     model: getRequiredModel(),
     max_tokens: MAX_TOKENS,
+    output_config: agentOutputConfig(),
     system: systemPrompt,
     tools: [ORACLE_ROLL_TOOL],
     tool_choice: { type: 'auto' },
@@ -192,6 +194,7 @@ export async function runOracleConsult(params: {
     response = await client.messages.create({
       model: getRequiredModel(),
       max_tokens: MAX_TOKENS,
+      output_config: agentOutputConfig(),
       system: systemPrompt,
       tools: [ORACLE_ROLL_TOOL],
       tool_choice: rounds >= MAX_TOOL_ROUNDS ? { type: 'none' } : { type: 'auto' },

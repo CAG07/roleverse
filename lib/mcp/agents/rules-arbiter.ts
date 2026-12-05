@@ -9,6 +9,7 @@ import { getGameSystem } from '@/lib/game-systems/registry';
 import { searchRules } from '@/lib/rag/search';
 import { searchCampaignPriorityContent } from '@/lib/rag/search-campaign-priority';
 import { getMultiAgentContextSection } from './multi-agent-context';
+import { agentOutputConfig } from './effort';
 
 import type { AgentMessage, AgentResponse, AgentStreamResult, MCPContext } from '../types';
 
@@ -184,6 +185,7 @@ export async function* streamRulesArbiterAgent(
   const stream = client.messages.stream({
     model: MODEL,
     max_tokens: MAX_TOKENS,
+    output_config: agentOutputConfig(),
     system: systemPrompt,
     messages,
   });
@@ -239,6 +241,7 @@ export async function runRulesArbiterAgent(
   const response = await client.messages.create({
     model: MODEL,
     max_tokens: MAX_TOKENS,
+    output_config: agentOutputConfig(),
     system: systemPrompt,
     messages,
   });

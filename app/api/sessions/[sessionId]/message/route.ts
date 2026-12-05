@@ -4,7 +4,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 
-import { streamGameMasterAgent } from '@/lib/mcp/agents/game-master';
+import { prepareGameMasterTurn, streamGameMasterAgent } from '@/lib/mcp/agents/game-master';
 import { streamLoreKeeperAgent } from '@/lib/mcp/agents/lore-keeper';
 import { streamRulesArbiterAgent } from '@/lib/mcp/agents/rules-arbiter';
 import { routeMessage } from '@/lib/mcp/coordinator';
@@ -38,7 +38,11 @@ export async function POST(
   const receivedMs = Date.now();
   const receivedAt = new Date(receivedMs).toISOString();
   // Where the time goes before the first word appears (logged once per reply).
-  const timing: { routed: number; firstText: number | null } = { routed: receivedMs, firstText: null };
+  const timing: { checked: number; routed: number; firstText: number | null } = {
+    checked: receivedMs,
+    routed: receivedMs,
+    firstText: null,
+  };
 
   // --- Auth ---
   const supabase = await createClient();
@@ -128,15 +132,7 @@ export async function POST(
     );
   }
 
-  // --- Route via Haiku coordinator + resolve party context, once, in parallel ---
-  // (runs before stream opens; party context is passed to whichever agent handles
-  // the message so routing doesn't determine whether the agent can see the party)
-  const [agentRole, partyContext] = await Promise.all([
-    routeMessage(message),
-    buildPartyContext(session.campaign_id as string),
-  ]);
-  timing.routed = Date.now();
-  console.log(`[router] "${message.slice(0, 80)}" -> ${agentRole}`);
+  timing.checked = Date.now();
 
   // --- Build MCP context ---
   const mcpContext: MCPContext = {
@@ -144,6 +140,17 @@ export async function POST(
     gameSystem: campaign.game_system as string,
     userId: user.id,
   };
+
+  // --- Route via Haiku coordinator + resolve party context, once, in parallel ---
+  // (runs before stream opens; party context is passed to whichever agent handles
+  // the message so routing doesn't determine whether the agent can see the party).
+  // The Game Master's lookups start at the same time: most messages go to it,
+  // and if another agent answers they are dropped (they only read).
+  const partyContextLookup = buildPartyContext(session.campaign_id as string);
+  const gameMasterPrep = prepareGameMasterTurn(message, mcpContext, history, partyContextLookup);
+  const [agentRole, partyContext] = await Promise.all([routeMessage(message), partyContextLookup]);
+  timing.routed = Date.now();
+  console.log(`[router] "${message.slice(0, 80)}" -> ${agentRole}`);
 
   const encoder = new TextEncoder();
   let cancelled = false;
@@ -177,7 +184,8 @@ export async function POST(
       };
       const logTiming = (outcome: string) =>
         console.info(
-          `[timing] ${agentRole} (${outcome}): routing ${timing.routed - receivedMs}ms, first text after ` +
+          `[timing] ${agentRole} (${outcome}): checks ${timing.checked - receivedMs}ms, routing ` +
+            `${timing.routed - timing.checked}ms, first text after ` +
             `${timing.firstText ? timing.firstText - receivedMs : '-'}ms, whole reply ${Date.now() - receivedMs}ms`
         );
 
@@ -188,12 +196,7 @@ export async function POST(
         let agentGen: AsyncGenerator<string, AgentStreamResult, undefined>;
         switch (agentRole) {
           case 'game_master':
-            agentGen = streamGameMasterAgent(
-              message,
-              mcpContext,
-              history,
-              partyContext
-            );
+            agentGen = streamGameMasterAgent(message, mcpContext, history, partyContext, gameMasterPrep);
             break;
           case 'rules_arbiter':
             agentGen = streamRulesArbiterAgent(
