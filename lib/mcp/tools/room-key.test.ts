@@ -3,7 +3,152 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }));
 
-import { extractKeyedEntry, levelAbbreviation, roomKeyPattern, shortlistEntries } from './room-key';
+import {
+  extractKeyedEntry,
+  headingOffsets,
+  keyNumberOf,
+  levelAbbreviation,
+  levelHeading,
+  readEntry,
+  roomKeyPattern,
+  sectionAt,
+  shortlistEntries,
+  stitchFrom,
+  type HeadingMark,
+  type TextPlace,
+} from './room-key';
+import { chunkText } from '@/lib/rag/chunk';
+
+describe('level sections', () => {
+  it('turns a map label into the heading a module prints', () => {
+    expect(levelHeading('Entrance Level (EL)')).toBe('ENTRANCE LEVEL');
+    expect(levelHeading('Guard Tower Level (TL)')).toBe('GUARD TOWER LEVEL');
+    expect(levelHeading('L4')).toBeNull();
+  });
+
+  it('finds a heading in capitals as whole words, or on a line of its own in any case', () => {
+    expect(headingOffsets('Intro.\nENTRANCE LEVEL\n1. Gate.', 'ENTRANCE LEVEL')).toEqual([7]);
+    expect(headingOffsets('LEVEL 10 is below.', 'LEVEL 1')).toEqual([]);
+    expect(headingOffsets('Text.\nEntrance Level\n1. Gate.', 'ENTRANCE LEVEL')).toEqual([6]);
+    expect(headingOffsets('The Entrance Level lies above.', 'ENTRANCE LEVEL')).toEqual([]);
+    expect(headingOffsets("THE LORD'S TOWER\n1. Hall.", 'THE LORD S TOWER')).toEqual([0]);
+  });
+
+  const place = (page: number, chunk = `c${page}`, offset = 0, order: number | null = null): TextPlace => ({
+    file: 'module.pdf',
+    page,
+    order,
+    chunk,
+    offset,
+  });
+  const mark = (heading: string, page: number, chunk = `c${page}`, offset = 0, order: number | null = null): HeadingMark => ({
+    ...place(page, chunk, offset, order),
+    heading,
+  });
+
+  it('places a passage in the section of the last level heading before it', () => {
+    // Silver Princess: ENTRANCE LEVEL on page 10, UPPER LEVEL on 19.
+    const marks = [mark('ENTRANCE LEVEL', 10), mark('UPPER LEVEL', 19)];
+    expect(sectionAt(place(14), marks)).toBe('ENTRANCE LEVEL');
+    expect(sectionAt(place(22), marks)).toBe('UPPER LEVEL');
+    expect(sectionAt(place(5), marks)).toBeNull();
+  });
+
+  it('tells rooms before and after a heading on the same page apart', () => {
+    const marks = [mark('ENTRANCE LEVEL', 10), mark('UPPER LEVEL', 18, 'c18', 900)];
+    expect(sectionAt(place(18, 'c18', 200), marks)).toBe('ENTRANCE LEVEL');
+    expect(sectionAt(place(18, 'c18', 1200), marks)).toBe('UPPER LEVEL');
+    expect(sectionAt(place(18, 'other', 0, 3), [mark('UPPER LEVEL', 18, 'c18', 0, 2)])).toBe('UPPER LEVEL');
+    // Different chunks on one page with no recorded order: can't tell.
+    expect(sectionAt(place(18, 'other'), marks)).toBe('unknown');
+  });
+});
+
+describe('module key styles across systems', () => {
+  it('reads letter-and-number keys with or without punctuation (WotC, Paizo)', () => {
+    expect(extractKeyedEntry('K1. Front Courtyard. Ravens watch.\nK2. Center Court.', 'K1', null)).toBe(
+      'K1. Front Courtyard. Ravens watch.'
+    );
+    expect(extractKeyedEntry('A1 Entrance Hall\nThe doors are oak.\nA2 Guard Post\nTwo guards.', 'A1', null)).toBe(
+      'A1 Entrance Hall\nThe doors are oak.'
+    );
+  });
+
+  it('reads DCC-style compound keys and stops at the next area', () => {
+    expect(keyNumberOf('1-2')).toEqual([1, 2]);
+    const text = 'Area 1-1 – The Entrance: A ramp descends.\nArea 1-2 – Guard Room: Two guards.';
+    expect(extractKeyedEntry(text, '1-1', null)).toBe('Area 1-1 – The Entrance: A ramp descends.');
+  });
+
+  it('ignores a bare key with nothing after it', () => {
+    expect(extractKeyedEntry('Contents\n1.\n1A. Two passageways.', '1', null)).toBeNull();
+    expect(extractKeyedEntry('Contents\n1.\n1A. Two passageways.', '1A', null)).toBe('1A. Two passageways.');
+  });
+
+  it("stops at the next level's heading even when its rooms number from 1 again", () => {
+    const text = '30. The last room. A throne.\nDUNGEON LEVEL\n1. Guard room.\n2. Store room.';
+    expect(readEntry(text, '30', null, ['DUNGEON LEVEL'])).toMatchObject({
+      entry: '30. The last room. A throne.',
+      complete: true,
+    });
+  });
+});
+
+describe('stitchFrom', () => {
+  it('rejoins an entry that starts near the end of one chunk and runs into the next', () => {
+    const para = (n: number) => `Paragraph ${n}. ${'The mosaic shows a red dragon and a silver maiden. '.repeat(14)}`;
+    const page = ['11. A pool room.', para(1), `12. This hexagonal room is decorated with mosaic tiles.`, para(2), para(3)].join('\n\n');
+    const chunks = chunkText(page).map((content) => ({ content }));
+    expect(chunks.length).toBeGreaterThan(1);
+    const start = chunks.find((c) => c.content.includes('12. This hexagonal'))!;
+    const entry = extractKeyedEntry(stitchFrom(start, [...chunks].reverse()), '12', null)!;
+    expect(entry).toContain('12. This hexagonal room');
+    expect(entry).toContain('Paragraph 3.');
+    expect(entry.split('Paragraph 2.').length).toBe(2); // the overlap isn't repeated
+  });
+
+  it('follows the recorded chunk order when there is one', () => {
+    const chunks = [
+      { content: '11. A pool room. 12. A mosaic room begins here', chunkIndex: 0 },
+      { content: 'Unrelated text from elsewhere on the page.', chunkIndex: 2 },
+      { content: 'and the mosaic shows a red dragon. 13. A small room.', chunkIndex: 1 },
+    ];
+    const entry = extractKeyedEntry(stitchFrom(chunks[0], chunks), '12', null);
+    expect(entry).toBe('12. A mosaic room begins here\nand the mosaic shows a red dragon.');
+  });
+
+  it('for chunks stored without order or overlap, reads on into the chunk keyed next', () => {
+    const chunks = [
+      { content: 'The pendant has no value. 12. This hexagonal room is decorated with mosaics.' },
+      { content: 'The illusion fades. 18. A guard room.' },
+      { content: 'A keyhole glows blue-white in the floor. 13. A small room.' },
+    ];
+    const entry = extractKeyedEntry(stitchFrom(chunks[0], chunks), '12', null);
+    expect(entry).toBe('12. This hexagonal room is decorated with mosaics.\nA keyhole glows blue-white in the floor.');
+  });
+
+  it("stops at a page's last chunk instead of re-reading earlier ones", () => {
+    const chunks = [
+      { content: '12. A mosaic room.', chunkIndex: 0 },
+      { content: 'The chest holds:\n1. Potion\n2. Scroll', chunkIndex: 1 },
+    ];
+    expect(stitchFrom(chunks[0], chunks)).toBe('12. A mosaic room.\nThe chest holds:\n1. Potion\n2. Scroll');
+  });
+
+  it('stops guessing when an unordered chunk without a key could be the real continuation', () => {
+    const chunks = [
+      { content: 'The pendant has no value. 12. This hexagonal room is decorated with mosaics.' },
+      { content: 'A keyhole glows blue-white in the floor, and a slab may fall.' },
+      { content: 'The illusion fades. 13. A small room.' },
+    ];
+    expect(stitchFrom(chunks[0], chunks)).toBe(chunks[0].content);
+  });
+
+  it('returns the chunk alone when nothing follows it', () => {
+    const start = { content: '12. A small room.' };
+    expect(stitchFrom(start, [start, { content: 'Unrelated text.' }])).toBe('12. A small room.');
+  });
+});
 
 const PAGE = [
   '13. This small room is bare except for a broken stool.',
