@@ -17,10 +17,7 @@ const flushMicrotasks = () => new Promise((r) => setTimeout(r, 0));
 let n = 0;
 function freshKey() {
   n += 1;
-  return {
-    id: `char-${n}`,
-    storeKey: store.gameDataStoreKey(`char-${n}`, 'game_data_combat', 'spellbook'),
-  };
+  return { id: `char-${n}`, storeKey: store.gameDataStoreKey(`char-${n}`, 'game_data_combat', 'spellbook') };
 }
 
 beforeEach(() => {

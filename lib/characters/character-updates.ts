@@ -31,10 +31,7 @@ export async function updateCharacterGameDataColumn(
   value: unknown
 ): Promise<void> {
   const supabase = createClient();
-  const { error } = await supabase
-    .from('characters')
-    .update({ [column]: value })
-    .eq('id', characterId);
+  const { error } = await supabase.from('characters').update({ [column]: value }).eq('id', characterId);
   if (error) console.error(`Failed to update character ${column}`, error);
 }
 
@@ -80,9 +77,7 @@ export async function updateCharacterGameDataKey(
     if (written && written.length > 0) return;
     // Zero rows: the row changed after our read — loop to re-read and re-apply.
   }
-  const conflict = new Error(
-    `Character ${column}.${key} kept changing during the save; gave up after retries.`
-  );
+  const conflict = new Error(`Character ${column}.${key} kept changing during the save; gave up after retries.`);
   console.error(conflict);
   throw conflict;
 }

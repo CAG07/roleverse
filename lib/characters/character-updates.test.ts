@@ -16,10 +16,7 @@ function makeClient() {
     from: () => ({
       select: () => ({
         eq: () => ({
-          single: async () => ({
-            data: { ...row, game_data_combat: { ...row.game_data_combat } },
-            error: null,
-          }),
+          single: async () => ({ data: { ...row, game_data_combat: { ...row.game_data_combat } }, error: null }),
         }),
       }),
       update: (patch: Record<string, unknown>) => {
@@ -68,10 +65,7 @@ describe('updateCharacterGameDataKey', () => {
 
   it('re-reads and retries when another write lands between read and write', async () => {
     beforeWrite = () => {
-      row = {
-        game_data_combat: { ...row.game_data_combat, spellSlotsExpended: { 1: 1 } },
-        updated_at: 'other',
-      };
+      row = { game_data_combat: { ...row.game_data_combat, spellSlotsExpended: { 1: 1 } }, updated_at: 'other' };
     };
     await updateCharacterGameDataKey('c1', 'game_data_combat', 'spellbook', [{ name: 'Sleep' }]);
     expect(updates).toHaveLength(1);

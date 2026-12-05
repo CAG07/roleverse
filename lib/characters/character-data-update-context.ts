@@ -13,9 +13,7 @@ export type CharacterDataUpdateCallback = (
   value: unknown
 ) => void;
 
-export const CharacterDataUpdateContext = createContext<CharacterDataUpdateCallback | undefined>(
-  undefined
-);
+export const CharacterDataUpdateContext = createContext<CharacterDataUpdateCallback | undefined>(undefined);
 
 export function useCharacterDataUpdate(): CharacterDataUpdateCallback | undefined {
   return useContext(CharacterDataUpdateContext);

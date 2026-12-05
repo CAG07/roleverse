@@ -72,21 +72,12 @@ export function swapPlaces(order: MarchingOrder, a: SlotPosition, b: SlotPositio
 }
 
 /** "Rank 1 (front): Raybay and Enos" lines for the Game Master's prompt. */
-export function formatMarchingOrder(
-  order: MarchingOrder,
-  nameOf: (id: string) => string | undefined
-): string {
+export function formatMarchingOrder(order: MarchingOrder, nameOf: (id: string) => string | undefined): string {
   return order
     .map((rank, i) => {
-      const names = rank
-        .filter((id): id is string => id !== null)
-        .map((id) => nameOf(id) ?? 'Unknown');
+      const names = rank.filter((id): id is string => id !== null).map((id) => nameOf(id) ?? 'Unknown');
       const label =
-        i === 0
-          ? `Rank 1 (front)`
-          : i === order.length - 1
-            ? `Rank ${i + 1} (rear)`
-            : `Rank ${i + 1}`;
+        i === 0 ? `Rank 1 (front)` : i === order.length - 1 ? `Rank ${i + 1} (rear)` : `Rank ${i + 1}`;
       return `- ${label}: ${names.join(' and ')}`;
     })
     .join('\n');
