@@ -91,6 +91,7 @@ export async function deleteMapImages(
   keepPages: number[] = []
 ): Promise<void> {
   const folder = mapImageFolder(userId, campaignId, fileName);
+  forgetViews(`${folder}/`);
   const { data } = await supabase.storage.from(MODULE_BUCKET).list(folder);
   const keep = new Set(keepPages.map((page) => `page-${page}.png`));
   const paths = (data ?? [])
@@ -240,24 +241,37 @@ export async function loadMapView(
   const cached = viewCache.get(key);
   if (cached && Date.now() - cached.at < VIEW_CACHE_MS) return cached.view;
 
+  // A view rendered while its page was being replaced or deleted is used for
+  // this turn but not kept, so the old picture can't come back afterwards.
+  const generation = cacheGeneration;
   const view = await renderMapView(supabase, path, around, options);
-  if (view) {
+  if (view && generation === cacheGeneration) {
+    viewCache.delete(key); // re-added at the back, the newest
     if (viewCache.size >= VIEW_CACHE_MAX) viewCache.delete(viewCache.keys().next().value!);
     viewCache.set(key, { view, at: Date.now() });
   }
   return view;
 }
 
-/** Finished map views reused for a short while, so a turn in the same room skips the download and crop. */
+/**
+ * Finished map views reused briefly, so back-to-back turns in the same room
+ * skip the download and crop. Kept short: a re-scan or deleted upload clears
+ * this server's copies at once, but other server instances keep theirs until
+ * they expire.
+ */
 const viewCache = new Map<string, { view: MapView; at: number }>();
-const VIEW_CACHE_MS = 10 * 60 * 1000;
+const VIEW_CACHE_MS = 3 * 60 * 1000;
 /** A few MB each; enough for a handful of parties in play at once. */
 const VIEW_CACHE_MAX = 8;
+/** Bumped whenever page images change, so a render that started before isn't cached. */
+let cacheGeneration = 0;
 
-/** Forgets cached views of one page, when its image is replaced by a new scan. */
-function forgetViews(path: string): void {
+/** Forgets cached views of pages whose image path starts with `prefix` (one page, or a whole file's folder). */
+function forgetViews(prefix: string): void {
+  cacheGeneration += 1;
   for (const key of viewCache.keys()) {
-    if ((JSON.parse(key) as unknown[])[0] === path) viewCache.delete(key);
+    const path = (JSON.parse(key) as unknown[])[0];
+    if (typeof path === 'string' && path.startsWith(prefix)) viewCache.delete(key);
   }
 }
 

@@ -38,14 +38,14 @@ describe('buildGameMasterMessages', () => {
     });
   });
 
-  it("puts this turn's reference material, cached for a tool follow-up, in front of the player's message", () => {
+  it("puts this turn's reference material in front of the player's message", () => {
     const messages = buildGameMasterMessages(history, 'reference', 'I order an ale.');
     expect(messages).toHaveLength(3);
     expect(messages[2]).toEqual({
       role: 'user',
       content: [
         { type: 'text', text: 'reference' },
-        { type: 'text', text: 'I order an ale.', cache_control: { type: 'ephemeral' } },
+        { type: 'text', text: 'I order an ale.' },
       ],
     });
   });
@@ -57,11 +57,7 @@ describe('buildGameMasterMessages', () => {
     };
     const userContent = [image, { type: 'text' as const, text: 'I go north.' }];
     const [message] = buildGameMasterMessages([], 'reference', userContent);
-    expect(message.content).toEqual([
-      { type: 'text', text: 'reference' },
-      image,
-      { type: 'text', text: 'I go north.', cache_control: { type: 'ephemeral' } },
-    ]);
+    expect(message.content).toEqual([{ type: 'text', text: 'reference' }, ...userContent]);
   });
 
   it('sends the message alone when there is no reference material', () => {

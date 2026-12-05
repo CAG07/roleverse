@@ -877,19 +877,13 @@ export function buildGameMasterMessages(
   );
   const userBlocks: Anthropic.Messages.ContentBlockParam[] =
     typeof userContent === 'string' ? [{ type: 'text', text: userContent }] : userContent;
-  // This turn is cached too (reference material, map picture and message):
-  // when the Game Master calls a tool, the follow-up call reads all of it from
-  // the cache instead of sending it again.
-  if (!turnContext) {
-    messages.push({ role: 'user', content: userContent });
-    return messages;
-  }
-  const turnBlocks: Anthropic.Messages.ContentBlockParam[] = [{ type: 'text', text: turnContext }, ...userBlocks];
-  const last = turnBlocks[turnBlocks.length - 1];
-  if (last.type === 'text' || last.type === 'image') {
-    turnBlocks[turnBlocks.length - 1] = { ...last, cache_control: { type: 'ephemeral' } };
-  }
-  messages.push({ role: 'user', content: turnBlocks });
+  // This turn isn't cached: its reference material changes every turn, so a
+  // cache entry would only pay off on a tool follow-up, and writing one costs
+  // 25% more on every turn.
+  messages.push({
+    role: 'user',
+    content: turnContext ? [{ type: 'text', text: turnContext }, ...userBlocks] : userContent,
+  });
   return messages;
 }
 
@@ -1227,19 +1221,14 @@ function formatTimes(times: Record<string, number>): string {
     .join(', ');
 }
 
-/**
- * Gathers everything the Game Master needs for one turn and lays out the
- * request: cached system blocks, the full cached history, then this turn's
- * reference material with the player's message.
- */
 export type GameMasterPreparation = ReturnType<typeof prepareGameMasterRequest>;
 
 /**
  * Starts a Game Master turn's lookups before the router has decided who
- * answers (most messages go to the Game Master), so routing and lookups
- * overlap. The result is passed to streamGameMasterAgent; if another agent
- * answers, it is simply dropped (the lookups only read). Never rejects: a
- * failure is raised again when the Game Master uses it.
+ * answers, so routing and lookups overlap. The result is passed to
+ * streamGameMasterAgent; if another agent answers, it is simply dropped (the
+ * lookups only read). A failure is logged here and raised again when the Game
+ * Master awaits the result, so a dropped one is never an unhandled rejection.
  */
 export function prepareGameMasterTurn(
   message: string,
@@ -1250,10 +1239,15 @@ export function prepareGameMasterTurn(
   const prepared = partyContext.then((party) =>
     prepareGameMasterRequest(message, context, conversationHistory, party)
   );
-  prepared.catch(() => {}); // used or dropped later; never an unhandled rejection
+  prepared.catch((err) => console.warn('[game-master] Early lookups failed:', err));
   return prepared;
 }
 
+/**
+ * Gathers everything the Game Master needs for one turn and lays out the
+ * request: cached system blocks, the full cached history, then this turn's
+ * reference material with the player's message.
+ */
 async function prepareGameMasterRequest(
   message: string,
   context: MCPContext,

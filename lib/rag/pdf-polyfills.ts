@@ -12,16 +12,22 @@ interface MathWithSumPrecise extends Math {
 const math = Math as MathWithSumPrecise;
 
 if (typeof math.sumPrecise !== 'function') {
-  // Kahan–Neumaier summation: close to the exact sum, as the real function intends.
+  // Kahan–Neumaier summation: close to the exact sum, as the real function
+  // intends. Like it, an empty list sums to -0, a non-number throws, and an
+  // infinite value or an overflow gives ±Infinity (or NaN for +∞ and -∞).
   math.sumPrecise = (values: Iterable<number>): number => {
-    let sum = 0;
+    let sum = -0;
     let compensation = 0;
+    let plain = -0; // the ordinary sum, which carries infinities correctly
     for (const value of values) {
+      if (typeof value !== 'number') throw new TypeError('Math.sumPrecise: values must be numbers');
+      plain += value;
       const next = sum + value;
       compensation += Math.abs(sum) >= Math.abs(value) ? sum - next + value : value - next + sum;
       sum = next;
     }
-    return sum + compensation;
+    if (!Number.isFinite(plain) || !Number.isFinite(sum)) return plain;
+    return compensation === 0 ? sum : sum + compensation; // keeps -0 for an empty or all -0 list
   };
 }
 
