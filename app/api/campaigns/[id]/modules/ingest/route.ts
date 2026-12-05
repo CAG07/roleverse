@@ -23,7 +23,11 @@ import {
 import { deleteMapScan } from '@/lib/rag/map-scans';
 import { deleteMapImages } from '@/lib/rag/map-images';
 import { isImageMapFile } from '@/lib/rag/module-file-types';
-import { authAndCampaign, downloadModuleFile } from '@/lib/campaigns/module-file-access';
+import {
+  authAndCampaign,
+  downloadModuleFile,
+  moduleFileExists,
+} from '@/lib/campaigns/module-file-access';
 import { consumeAiQuota, quotaExceededResponse } from '@/lib/usage/quota';
 import { clientErrorMessage } from '@/lib/security/client-error';
 
@@ -77,6 +81,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       gameSystem,
       fileName,
       fileBuffer: file.buffer,
+      stillWanted: () => moduleFileExists(supabase, user.id, id, fileName),
     });
     return NextResponse.json(result);
   } catch (err) {
@@ -111,6 +116,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       gameSystem,
       fileName,
       fileBuffer: file.buffer,
+      stillWanted: () => moduleFileExists(supabase, user.id, id, fileName),
     });
     console.info(
       `[module-ingest] Upgraded the index of ${fileName}: ${result.chunksIndexed} chunks`

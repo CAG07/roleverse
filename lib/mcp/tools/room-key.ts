@@ -67,6 +67,9 @@ export function levelAbbreviation(mapLabel: string): string | null {
 
 /** Punctuation that can follow a room number in a module's key: "14." "14:" "14)" "14 —". */
 const KEY_MARK = '[.:)–—-]';
+
+/** The word a module may key its rooms with ("Area 1-2", "ROOM 14"). */
+const KEYED_WITH_WORD = /\b(?:room|area|location)\b/i;
 /** Words some modules put before the number: "Room 14.", "AREA 14:". */
 const KEY_WORD = '(room|area|location)';
 
@@ -185,9 +188,13 @@ const MAX_HEADING_LINE = 80;
  */
 export function headingOffsets(content: string, heading: string): number[] {
   const words = heading.split(' ').map(escapeRegex).join('[^A-Za-z0-9\\n]{1,3}');
-  // The name ends the heading, or a title follows it after a colon or dash:
-  // "ENTRANCE LEVEL ENCOUNTERS" is a table about the level, not its key.
-  const inLine = new RegExp(`(?<![A-Za-z0-9])${words}(?=\\s*(?:$|[:\\-–—]))`);
+  // The name ends the heading (perhaps with its abbreviation, "(EL)", or a
+  // full stop), or a title follows it after a colon or a spaced dash:
+  // "ENTRANCE LEVEL ENCOUNTERS" is a table about the level, not its key, and
+  // "LEVEL 1-2" is another level, not "LEVEL 1".
+  const inLine = new RegExp(
+    `(?<![A-Za-z0-9])${words}(?=(?:\\s*\\([A-Za-z]{1,4}\\))?(?:\\s*\\.?\\s*$|\\s*:|\\s+[-–—]\\s))`
+  );
   const wholeLine = new RegExp(`^\\s*(${words})\\s*:?\\s*$`, 'i');
   const offsets: number[] = [];
   let lineStart = 0;
@@ -271,14 +278,18 @@ export function readEntry(
   const ownKey = normalizeRoomKey(roomKey);
   const ownNumber = keyNumberOf(ownKey);
   const ownLetter = /^\d+(?:[-.]\d+)*([a-z]?)$/.exec(ownKey)?.[1] ?? '';
+  const ownWord = KEYED_WITH_WORD.test(start[0]);
   let end = rest.length;
   const next = entryPattern('\\n|[.!?"”)]\\s', isLetterNumberKey(ownKey));
   next.lastIndex = 1;
   for (let m = next.exec(rest); m; m = next.exec(rest)) {
     const number = matchedKeyNumber(m);
-    // A compound key ("1-2") ends only at another compound key: a plain
-    // number inside it ("2. A ghost appears") is a list item.
-    if (ownNumber && ownNumber.length > 1 && number.length !== ownNumber.length) continue;
+    // A key of another shape is a list or table row inside the entry: a
+    // plain "2." inside DCC area "1-2", a dice range "3-4:" inside room "3".
+    if (ownNumber && number.length !== ownNumber.length) continue;
+    // Keyed with "Area"/"Room" ("Area 1-2"), the next room is too; a bare
+    // "3-4:" there is a dice range.
+    if (ownWord && !KEYED_WITH_WORD.test(m[0])) continue;
     // The next room: a higher number, or the same number with another letter
     // ("1A" after "1"). A lower number is a list inside this entry.
     const order = ownNumber ? compareKeyNumbers(number, ownNumber) : 1;
@@ -518,10 +529,12 @@ async function loadHeadingMarks(
   supabase: Supabase,
   campaignId: string,
   files: string[],
-  headings: string[]
+  headings: string[],
+  /** Changes when a file is indexed again, so marks of replaced chunks aren't reused. */
+  indexVersion: string
 ): Promise<HeadingMark[]> {
   if (headings.length === 0 || files.length === 0) return [];
-  const key = JSON.stringify([campaignId, [...files].sort(), [...headings].sort()]);
+  const key = JSON.stringify([campaignId, [...files].sort(), [...headings].sort(), indexVersion]);
   const hit = headingCache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.marks;
 
@@ -637,7 +650,13 @@ async function lookUpRoomKeyText(
     let shortlist = shortlistEntries(found);
     if (ownHeadings.length > 0) {
       const files = [...new Set(found.map((c) => c.place.file))];
-      const marks = await loadHeadingMarks(supabase, campaignId, files, allHeadings);
+      // The candidates' index runs: a file indexed again gets new ones.
+      const indexVersion = [
+        ...new Set((data as unknown as StoredRow[]).map((r) => String(r.metadata?.indexRun ?? ''))),
+      ]
+        .sort()
+        .join(',');
+      const marks = await loadHeadingMarks(supabase, campaignId, files, allHeadings, indexVersion);
       const printsOwn = new Set(
         marks.filter((m) => ownHeadings.includes(m.heading)).map((m) => m.file)
       );

@@ -38,6 +38,11 @@ export interface IngestCampaignPdfOptions {
   /** Display filename — stored in metadata.title so the UI can show per-file indexed status. */
   fileName: string;
   fileBuffer: Buffer;
+  /**
+   * Checked once the new text is all in, before it replaces the old: false
+   * (the file was deleted meanwhile) removes the new text again.
+   */
+  stillWanted?: () => Promise<boolean>;
 }
 
 export interface IngestCampaignPdfResult {
@@ -158,6 +163,10 @@ export async function ingestCampaignPdf(
     throw err;
   }
 
+  if (options.stillWanted && !(await options.stillWanted())) {
+    await deleteIndexRun(supabase, campaignId, fileName, run);
+    throw new UserFacingError('This file was deleted while it was being indexed.');
+  }
   await replaceOlderRuns(supabase, campaignId, fileName, run);
   return { chunksIndexed, pages };
 }
@@ -220,29 +229,34 @@ async function replaceOlderRuns(
 }
 
 /**
- * Whether a file's text was indexed before chunks recorded their place on the
- * page (chunkIndex), so a room's entry can't be read on in exact order: it has
- * module text rows and none of them carries a chunkIndex.
+ * Text indexed before this time could have been written without chunk order;
+ * everything indexed since has it. Only such older rows qualify a file for the
+ * free one-time upgrade, so the upgrade can't be repeated at will.
+ */
+export const ORDERED_INDEX_SINCE = '2026-12-15T00:00:00Z';
+
+/**
+ * Whether a file still has text indexed before chunks recorded their place on
+ * the page (chunkIndex), so a room's entry can't be read on in exact order.
+ * A run cut short (a timeout, say) leaves those rows in place, so the file
+ * still qualifies and the next run tidies up.
  */
 export async function needsOrderedReindex(
   supabase: SupabaseClient,
   campaignId: string,
   fileName: string
 ): Promise<boolean> {
-  const base = () =>
-    supabase
-      .from('campaign_embeddings')
-      .select('id')
-      .eq('campaign_id', campaignId)
-      .eq('source_type', 'user_pdf')
-      .eq('metadata->>title', fileName)
-      .neq('metadata->>category', 'map_layout')
-      .limit(1);
-  const [{ data: any }, { data: ordered }] = await Promise.all([
-    base(),
-    base().not('metadata->>chunkIndex', 'is', null),
-  ]);
-  return (any ?? []).length > 0 && (ordered ?? []).length === 0;
+  const { data } = await supabase
+    .from('campaign_embeddings')
+    .select('id')
+    .eq('campaign_id', campaignId)
+    .eq('source_type', 'user_pdf')
+    .eq('metadata->>title', fileName)
+    .neq('metadata->>category', 'map_layout')
+    .is('metadata->>chunkIndex', null)
+    .lt('created_at', ORDERED_INDEX_SINCE)
+    .limit(1);
+  return (data ?? []).length > 0;
 }
 
 /**

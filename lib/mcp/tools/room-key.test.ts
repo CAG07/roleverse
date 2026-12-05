@@ -21,6 +21,21 @@ import {
 import { chunkText } from '@/lib/rag/chunk';
 
 describe('level sections', () => {
+  it('finds headings by the line rule', () => {
+    const found = (line: string, heading = 'ENTRANCE LEVEL') =>
+      headingOffsets(line, heading).length > 0;
+    expect(found('PART 3: KEY TO THE ENTRANCE LEVEL')).toBe(true);
+    expect(found('THE ENTRANCE LEVEL (EL)')).toBe(true);
+    expect(found('ENTRANCE LEVEL.')).toBe(true);
+    expect(found('Entrance Level')).toBe(true);
+    expect(found('LEVEL 1: THE CAVES', 'LEVEL 1')).toBe(true);
+    expect(found('LEVEL 1 - THE CAVES', 'LEVEL 1')).toBe(true);
+    expect(found('ENTRANCE LEVEL ENCOUNTERS')).toBe(false);
+    expect(found('The ENTRANCE LEVEL is dark.')).toBe(false);
+    expect(found('LEVEL 1-2', 'LEVEL 1')).toBe(false);
+    expect(found('LEVEL 10', 'LEVEL 1')).toBe(false);
+  });
+
   it('turns a map label into the heading a module prints', () => {
     expect(levelHeading('Entrance Level (EL)')).toBe('ENTRANCE LEVEL');
     expect(levelHeading('Guard Tower Level (TL)')).toBe('GUARD TOWER LEVEL');
@@ -103,6 +118,18 @@ describe('module key styles across systems', () => {
       'Area 1-2 – The Shrine: Roll 1d4:\n1. The idol glows.\n2. A ghost appears.\n3. Nothing.\nArea 1-3 – Hall';
     expect(extractKeyedEntry(text, '1-2', null)).toBe(
       'Area 1-2 – The Shrine: Roll 1d4:\n1. The idol glows.\n2. A ghost appears.\n3. Nothing.'
+    );
+  });
+
+  it('keeps dice-range rows inside an area or room', () => {
+    const area =
+      'Area 1-2 - The Crypt: Roll 1d6 when opened:\n1-2: Nothing happens here.\n3-4: A skeleton rises.\n5-6: Gas.\nArea 1-3 - Hall';
+    expect(extractKeyedEntry(area, '1-2', null)).toBe(
+      'Area 1-2 - The Crypt: Roll 1d6 when opened:\n1-2: Nothing happens here.\n3-4: A skeleton rises.\n5-6: Gas.'
+    );
+    const room = '3. Den: Goblins dice here.\n3-4: they play dice.\n4. Store: Sacks.';
+    expect(extractKeyedEntry(room, '3', null)).toBe(
+      '3. Den: Goblins dice here.\n3-4: they play dice.'
     );
   });
 

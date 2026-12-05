@@ -327,11 +327,11 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
       );
       // Text indexed before each chunk recorded its place on the page
       // (chunkIndex): read once more, so a room's entry can be read on across
-      // chunks in the right order. Text only; maps aren't read again.
-      const ordered = new Set(rows.filter((r) => r.chunkIndex !== null).map((r) => r.title));
+      // chunks in the right order. Text only; maps aren't read again. Any
+      // such row left (a run cut short) asks again; the server decides.
       const needsReindex = new Set(
         rows
-          .filter((r) => r.title && r.category !== 'map_layout' && !ordered.has(r.title))
+          .filter((r) => r.title && r.category !== 'map_layout' && r.chunkIndex === null)
           .map((r) => r.title as string)
       );
 
@@ -646,6 +646,10 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
                   type="button"
                   className={styles.btnDelete}
                   onClick={() => setPendingDelete(f)}
+                  disabled={f.indexStatus === 'indexing'}
+                  title={
+                    f.indexStatus === 'indexing' ? 'Available once indexing finishes' : undefined
+                  }
                   aria-label={`Delete ${f.displayName}`}
                 >
                   ×

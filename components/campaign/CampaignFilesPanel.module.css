@@ -222,8 +222,13 @@
   cursor: pointer;
   transition: color 0.15s;
 }
-.btnDelete:hover {
+.btnDelete:hover:not(:disabled) {
   color: var(--crimson-bright);
+}
+
+.btnDelete:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .uploadRow {
