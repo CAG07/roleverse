@@ -109,13 +109,7 @@ export interface UpdateLocationOutput {
 
 export async function executeUpdateLocation(
   input: UpdateLocationInput,
-  context: MCPContext,
-  /**
-   * knownEntry: the room's whole module entry, already in the prompt (a move
-   * into a connected room, described before it was recorded). The move is
-   * then only recorded: no entry lookup and no module search.
-   */
-  options: { knownEntry?: string } = {}
+  context: MCPContext
 ): Promise<UpdateLocationOutput> {
   const locationLabel = input.location_label.trim();
 
@@ -124,7 +118,7 @@ export async function executeUpdateLocation(
   let mapRoomRecord: MapRoomRecord | undefined;
   // The room's own module entry, looked up alongside the module search below.
   // Not for an unnumbered spot beside a room: the party isn't in it.
-  let entryLookup: Promise<string | null | undefined> = Promise.resolve(null);
+  let entryLookup: Promise<string | null> = Promise.resolve(null);
   if (input.room_key?.trim()) {
     const maps = await listCampaignMaps(context.campaignId);
     const current = await getMapPosition(context.campaignId);
@@ -136,17 +130,9 @@ export async function executeUpdateLocation(
     // or pages can share a label, which findMapRoom would reject as ambiguous.
     const savedMap = onMap ? [onMap] : [];
     const found = requestedMap
-      ? await findMapRoom(
-          context.campaignId,
-          requestedMap,
-          input.room_key,
-          savedMap.length > 0 ? savedMap : maps
-        )
+      ? await findMapRoom(context.campaignId, requestedMap, input.room_key, savedMap.length > 0 ? savedMap : maps)
       : null;
-    const changesLevel =
-      !!current &&
-      !!found &&
-      found.room.mapLabel !== (mapOfPosition(maps, current)?.mapLabel ?? current.mapLabel);
+    const changesLevel = !!current && !!found && found.room.mapLabel !== (mapOfPosition(maps, current)?.mapLabel ?? current.mapLabel);
 
     if (!requestedMap) {
       note =
@@ -167,10 +153,7 @@ export async function executeUpdateLocation(
         `${current!.mapLabel} (or leave map_label out). The party position was not changed.`;
     } else {
       const beside = input.beside_room === true;
-      if (!beside)
-        entryLookup = options.knownEntry
-          ? Promise.resolve(options.knownEntry)
-          : findRoomKeyText(context.campaignId, found.room, levelLabelsOf(maps));
+      if (!beside) entryLookup = findRoomKeyText(context.campaignId, found.room, levelLabelsOf(maps));
       mapRoomRecord = found.room;
       mapRoom = {
         mapLabel: found.room.mapLabel,
@@ -199,21 +182,18 @@ export async function executeUpdateLocation(
   // redraws, would otherwise come back as the layout.
   const [maps, matches, moduleEntry] = await Promise.all([
     loadCampaignMaps(context.campaignId),
-    options.knownEntry && mapRoom && !mapRoom.besideRoom
-      ? Promise.resolve([])
-      : searchCampaignPriorityContent(query, {
-          campaignId: context.campaignId,
-          sourceTypes: ['user_pdf'],
-          matchCount: 8,
-        }),
+    searchCampaignPriorityContent(query, {
+      campaignId: context.campaignId,
+      sourceTypes: ['user_pdf'],
+      matchCount: 8,
+    }),
     entryLookup,
   ]);
   const results = inPlayMatches(maps, matches);
 
   if (mapRoom && mapRoomRecord) {
     // Saved with the entry, so later turns in this room don't look it up again.
-    if (mapRoom.besideRoom)
-      await saveMapPosition(context.campaignId, mapRoomRecord, true, locationLabel);
+    if (mapRoom.besideRoom) await saveMapPosition(context.campaignId, mapRoomRecord, true, locationLabel);
     else await saveMapPosition(context.campaignId, mapRoomRecord, false, undefined, moduleEntry);
     if (moduleEntry) {
       mapRoom.moduleEntry = moduleEntry;

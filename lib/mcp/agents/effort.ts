@@ -34,3 +34,24 @@ export function gameMasterOutputConfig(): { effort: AgentEffort } {
 export function agentOutputConfig(): { effort: AgentEffort } {
   return { effort: effortFromEnv(process.env.ANTHROPIC_AGENT_EFFORT) };
 }
+
+/**
+ * The Game Master's thinking setting. Claude Sonnet 5.5 thinks before every
+ * reply by default, which is most of the wait before its first word (4–7 s
+ * where Sonnet 4.5 began within a second or two). `between_tools` turns that
+ * up-front thinking off, so the reply starts streaming at once.
+ *
+ * ANTHROPIC_GM_THINKING: unset or "off" turns it off; "adaptive" keeps the
+ * model's own thinking (stronger map reasoning, slower start). Only sent to
+ * Claude Sonnet 5.5, the one model that accepts `between_tools`; any other
+ * model keeps its default. Effort stays at high or below (the most this file
+ * allows), as `between_tools` requires.
+ */
+export function gameMasterThinking(
+  model: string,
+  setting: string | undefined = process.env.ANTHROPIC_GM_THINKING
+): { thinking: { type: 'between_tools' } } | Record<string, never> {
+  const choice = setting?.trim().toLowerCase();
+  if (choice === 'adaptive') return {};
+  return model.startsWith('claude-sonnet-5-5') ? { thinking: { type: 'between_tools' } } : {};
+}
