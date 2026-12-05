@@ -296,9 +296,11 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
       setFiles(loaded);
       setLoading(false);
 
-      // Map reading with no clicks: show each PDF's saved result, continue any
-      // scan that was interrupted, and scan indexed PDFs that were never
-      // scanned or were scanned by an older version. One file at a time.
+      // Show each file's saved map result and continue any scan that was
+      // interrupted, one file at a time. A file never scanned, or scanned by
+      // an older version of map reading, waits for "Re-scan maps": reading
+      // maps costs API calls, so it only starts when the owner asks (new
+      // uploads are read right after upload, in handleIndex).
       const scans = await fetchMapScans(campaignId).catch(() => null);
       if (!scans || cancelled) return;
       const choices = await loadMapChoiceData(campaignId, scans).catch(() => null);
@@ -309,14 +311,18 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
       for (const f of loaded) {
         if (!hasMapsToRead(f.name) || f.indexStatus !== 'indexed') continue;
         const scan = byFile.get(f.name);
-        // Never scanned, or scanned by an older version of map reading (no
-        // map pictures for the Game Master): read it again.
-        if (!scan || (scan.version < MAP_SCAN_VERSION && !scan.busy)) toRun.push({ name: f.name, restart: true });
-        else if (scan.status === 'finding' || scan.status === 'reading') toRun.push({ name: f.name, restart: false });
-        else {
-          const mapStatus = describeScan(scan);
-          setFiles((prev) => prev.map((p) => (p.name === f.name ? { ...p, mapStatus } : p)));
+        let mapStatus: string;
+        if (!scan) {
+          mapStatus = 'Maps not read yet. Select Re-scan maps to read them.';
+        } else if (scan.version < MAP_SCAN_VERSION && !scan.busy) {
+          mapStatus = `${describeScan(scan)}. Read by an older version of map reading: select Re-scan maps to update.`;
+        } else if (scan.status === 'finding' || scan.status === 'reading') {
+          toRun.push({ name: f.name, restart: false });
+          continue;
+        } else {
+          mapStatus = describeScan(scan);
         }
+        setFiles((prev) => prev.map((p) => (p.name === f.name ? { ...p, mapStatus } : p)));
       }
       for (const { name, restart } of toRun) {
         if (cancelled) return;
