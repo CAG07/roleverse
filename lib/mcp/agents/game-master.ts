@@ -26,7 +26,7 @@ import {
 } from '../tools/map-rooms';
 import { fetchMapChangeNotes, formatUploadDate, uploadDateOf } from '../tools/module-canon';
 import { createLabelStripper } from '@/lib/sessions/agent-label';
-import { gameMasterOutputConfig } from './effort';
+import { gameMasterOutputConfig, gameMasterThinking } from './effort';
 import { displayFileName } from '@/lib/rag/map-links';
 import type { MapView } from '@/lib/rag/map-images';
 import type { UpdateLocationInput } from '../tools/update-location';
@@ -61,6 +61,8 @@ const MAX_TOKENS = 16_000;
  * it reads the printed map every turn (see effort.ts; ANTHROPIC_GM_EFFORT
  * changes it). */
 const OUTPUT_CONFIG = gameMasterOutputConfig();
+/** Up-front thinking off by default, so replies start at once (effort.ts; ANTHROPIC_GM_THINKING). */
+const THINKING = gameMasterThinking(MODEL);
 /** Most tool rounds in one reply. Each round resends the whole request (map
  * pictures included), so a model that keeps calling tools can't run up cost;
  * after this many, the next call may not use tools and must answer. */
@@ -1371,6 +1373,7 @@ export async function* streamGameMasterAgent(
       model: MODEL,
       max_tokens: MAX_TOKENS,
       output_config: OUTPUT_CONFIG,
+      ...THINKING,
       system: systemPrompt,
       tools,
       ...toolChoiceAfterRounds(rounds),
@@ -1469,6 +1472,7 @@ export async function runGameMasterAgent(
     model: MODEL,
     max_tokens: MAX_TOKENS,
     output_config: OUTPUT_CONFIG,
+    ...THINKING,
     system: systemPrompt,
     tools,
     messages,
@@ -1503,6 +1507,7 @@ export async function runGameMasterAgent(
       model: MODEL,
       max_tokens: MAX_TOKENS,
       output_config: OUTPUT_CONFIG,
+      ...THINKING,
       system: systemPrompt,
       tools,
       ...toolChoiceAfterRounds(rounds),

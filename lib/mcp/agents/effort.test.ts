@@ -1,7 +1,7 @@
 // lib/mcp/agents/effort.test.ts
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { agentOutputConfig, effortFromEnv, gameMasterOutputConfig } from './effort';
+import { agentOutputConfig, effortFromEnv, gameMasterOutputConfig, gameMasterThinking } from './effort';
 
 describe('agent effort defaults', () => {
   afterEach(() => vi.unstubAllEnvs());
@@ -35,5 +35,18 @@ describe('effortFromEnv', () => {
   it('ignores anything else rather than sending a value the API rejects', () => {
     expect(effortFromEnv('max')).toBe('low');
     expect(effortFromEnv('fast')).toBe('low');
+  });
+});
+
+describe('gameMasterThinking', () => {
+  it('turns up-front thinking off on Claude Sonnet 5.5 unless set to adaptive', () => {
+    expect(gameMasterThinking('claude-sonnet-5-5', undefined)).toEqual({ thinking: { type: 'between_tools' } });
+    expect(gameMasterThinking('claude-sonnet-5-5', 'off')).toEqual({ thinking: { type: 'between_tools' } });
+    expect(gameMasterThinking('claude-sonnet-5-5', ' Adaptive ')).toEqual({});
+  });
+
+  it('leaves other models on their default, since only Sonnet 5.5 accepts the setting', () => {
+    expect(gameMasterThinking('claude-opus-5-5', undefined)).toEqual({});
+    expect(gameMasterThinking('claude-haiku-5-5', 'off')).toEqual({});
   });
 });
