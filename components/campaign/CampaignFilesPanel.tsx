@@ -26,6 +26,8 @@ import styles from './CampaignFilesPanel.module.css';
 const FILE_MAX_BYTES = 50 * 1024 * 1024; // 50MB per file (Supabase Free plan per-upload cap)
 const CAMPAIGN_QUOTA_BYTES = 100 * 1024 * 1024; // 100MB per campaign
 const BUCKET = 'campaign-pdfs';
+/** Storage lists 100 files by default; this is the most one campaign's folder is listed up to. */
+const STORAGE_LIST_LIMIT = 1000;
 const ACCEPTED_EXTENSIONS = ['.pdf', '.txt', '.md', ...IMAGE_MAP_EXTENSIONS];
 const ACCEPTED_MIME_TYPES = [
   'application/pdf',
@@ -111,6 +113,23 @@ function describeScan(scan: MapScan): string {
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Removes a file's index: its text, maps, map scan progress and map images
+ * (DELETE .../modules/ingest). True when it was removed.
+ */
+async function removeFileIndex(campaignId: string, fileName: string): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/campaigns/${campaignId}/modules/ingest`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileName }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * The one-time upgrade of a file indexed before chunks recorded their order
@@ -296,9 +315,13 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
       const path = `${user.id}/${campaignId}`;
       if (!cancelled) setFolderPath(path);
 
-      const [{ data: listData, error: listError }, { data: indexedRows }, used] = await Promise.all(
+      const [
+        { data: listData, error: listError },
+        { data: indexedRows, error: indexedError },
+        used,
+      ] = await Promise.all(
         [
-          supabase.storage.from(BUCKET).list(path),
+          supabase.storage.from(BUCKET).list(path, { limit: STORAGE_LIST_LIMIT }),
           // Selects only the title path out of metadata (not the full JSONB blob per
           // chunk) to keep payload down — still one row per chunk rather than per file,
           // since PostgREST has no lightweight DISTINCT here. A dedicated index-status
@@ -360,6 +383,19 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
         }));
       setFiles(loaded);
       setLoading(false);
+
+      // Text and maps whose file is no longer uploaded (a delete whose
+      // cleanup didn't finish) would still reach the Game Master's searches:
+      // remove them. Only when both lists loaded in full, so a file is never
+      // taken for deleted because a list was cut short.
+      const listComplete = (listData ?? []).length < STORAGE_LIST_LIMIT;
+      if (!indexedError && listComplete) {
+        const uploaded = new Set(loaded.map((f) => f.name));
+        for (const title of indexedNames) {
+          if (cancelled) return;
+          if (!uploaded.has(title)) await removeFileIndex(campaignId, title);
+        }
+      }
 
       // One file at a time, once per file. On failure the old text is still in
       // place (the server swaps only once the new text is all in), so the file
@@ -568,12 +604,25 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
 
   const handleDelete = async (name: string) => {
     if (!folderPath) return;
+    // The index first, then the file: if removing the index fails, the file
+    // stays (and can be deleted again) rather than leaving its text and maps
+    // searchable with no file to show for them.
+    if (!(await removeFileIndex(campaignId, name))) {
+      setError('Could not delete this file. Please try again.');
+      return;
+    }
     const supabase = createClient();
     const { error: deleteError } = await supabase.storage
       .from(BUCKET)
       .remove([`${folderPath}/${name}`]);
     if (deleteError) {
+      // The index is already gone: show the file as needing indexing again.
       setError(deleteError.message);
+      setFiles((prev) =>
+        prev.map((f) =>
+          f.name === name ? { ...f, indexStatus: 'error', indexError: 'Not indexed yet.' } : f
+        )
+      );
       return;
     }
     const deleted = files.find((f) => f.name === name);
@@ -581,14 +630,6 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
     if (deleted) {
       setUsedBytes((prev) => (prev !== null ? Math.max(0, prev - deleted.sizeBytes) : prev));
     }
-
-    // Best-effort — an indexed file that failed this cleanup just leaves a
-    // harmless orphaned embedding row rather than blocking the delete.
-    void fetch(`/api/campaigns/${campaignId}/modules/ingest`, {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fileName: name }),
-    }).catch(() => {});
   };
 
   const handleConfirmDelete = async () => {
