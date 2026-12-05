@@ -188,6 +188,15 @@ const LORE_KEYWORDS = [
   'campaign notes', 'world history', 'backstory',
 ];
 
+/**
+ * A cheap guess, before the router answers, that the Game Master will handle
+ * this message: no rules or recall keywords. Used only to decide whether to
+ * start the Game Master's lookups early; the router still decides.
+ */
+export function likelyGameMaster(message: string): boolean {
+  return keywordFallback(message) === 'game_master';
+}
+
 function keywordFallback(message: string): AgentRole {
   const lower = message.toLowerCase();
   if (RULES_KEYWORDS.some((kw) => lower.includes(kw))) return 'rules_arbiter';
