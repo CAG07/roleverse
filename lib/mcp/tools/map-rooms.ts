@@ -15,7 +15,12 @@
 
 import { createClient } from '@/lib/supabase/server';
 import { loadMapView, mapImagePath, type MapBox, type MapPoint, type MapView } from '@/lib/rag/map-images';
-import { findRoomKeyText } from './room-key';
+import { ROOM_KEY_VERSION, findRoomKeyText } from './room-key';
+
+/** Every name the campaign's maps go by (as played and as scanned), for recognising each level's section in the module. */
+export function levelLabelsOf(maps: CampaignMap[]): string[] {
+  return [...new Set(maps.flatMap((m) => [m.mapLabel, ...m.sources.map((s) => s.mapLabel)]))];
+}
 import {
   isMapRowInPlay,
   normalizeMapLabel,
@@ -68,6 +73,8 @@ export interface MapPosition {
   spot?: string;
   /** The room's own module entry (room-key.ts), saved on a move so later turns don't look it up. */
   entry?: string;
+  /** The lookup version that found entry; an entry from an older version is looked up again. */
+  entryVersion?: number;
 }
 
 interface MapRow {
@@ -301,7 +308,7 @@ export async function saveMapPosition(
     updatedAt: new Date().toISOString(),
     ...(beside ? { beside: true } : {}),
     ...(spotName ? { spot: spotName } : {}),
-    ...(entry && !beside ? { entry } : {}),
+    ...(entry && !beside ? { entry, entryVersion: ROOM_KEY_VERSION } : {}),
   };
   const { error } = await supabase
     .from('campaigns')
@@ -504,9 +511,9 @@ export async function fetchMapContext(campaignId: string, userId: string, includ
     const keyLookup =
       !found || position?.beside
         ? Promise.resolve(null)
-        : position?.entry
+        : position?.entry && position.entryVersion === ROOM_KEY_VERSION
           ? Promise.resolve(position.entry)
-          : findRoomKeyText(campaignId, found.room);
+          : findRoomKeyText(campaignId, found.room, levelLabelsOf(maps));
     const [view, keyText] = found
       ? await Promise.all([roomMapView(userId, campaignId, found.room, includeLegend), keyLookup])
       : [null, null];

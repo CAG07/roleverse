@@ -19,6 +19,7 @@ vi.mock('./map-rooms', async () => {
   return {
     ...mapRooms,
     inPlayMatches: <T,>(_maps: unknown, matches: T[]) => matches,
+    levelLabelsOf: () => [],
     mapOfPosition: (maps: Parameters<typeof playMapOfPosition>[0], position: Parameters<typeof playMapOfPosition>[1] | null) =>
       (position ? playMapOfPosition(maps, position) : null) ?? undefined,
   };

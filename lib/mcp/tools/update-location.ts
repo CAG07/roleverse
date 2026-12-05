@@ -43,6 +43,7 @@ import {
   findMapRoom,
   getMapPosition,
   inPlayMatches,
+  levelLabelsOf,
   listCampaignMaps,
   loadCampaignMaps,
   mapOfPosition,
@@ -152,7 +153,7 @@ export async function executeUpdateLocation(
         `${current!.mapLabel} (or leave map_label out). The party position was not changed.`;
     } else {
       const beside = input.beside_room === true;
-      if (!beside) entryLookup = findRoomKeyText(context.campaignId, found.room);
+      if (!beside) entryLookup = findRoomKeyText(context.campaignId, found.room, levelLabelsOf(maps));
       mapRoomRecord = found.room;
       mapRoom = {
         mapLabel: found.room.mapLabel,

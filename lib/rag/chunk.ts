@@ -62,9 +62,10 @@ export function chunkText(text: string, options: ChunkOptions = {}): string[] {
         if (current.length + sentence.length + 1 <= maxChars) {
           current = current.length > 0 ? `${current} ${sentence}` : sentence;
         } else {
+          let overlap = '';
           if (current.length > 0) {
             chunks.push(current);
-            current = current.slice(-overlapChars);
+            overlap = current.slice(-overlapChars);
           }
           // If even a single sentence is too long, hard-slice it
           if (sentence.length > maxChars) {
@@ -74,7 +75,10 @@ export function chunkText(text: string, options: ChunkOptions = {}): string[] {
             }
             current = slices[slices.length - 1];
           } else {
-            current = sentence;
+            // Keep the overlap here too, like the paragraph path: the next chunk
+            // starts with the end of this one, so a fact split across the
+            // boundary stays whole and the chunks can be put back in order.
+            current = overlap && overlap.length + 1 + sentence.length <= maxChars ? `${overlap} ${sentence}` : sentence;
           }
         }
       }

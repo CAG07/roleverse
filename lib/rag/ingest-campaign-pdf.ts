@@ -97,10 +97,13 @@ export async function ingestCampaignPdf(
   // gets its own overlapChars overlap, just not across pages). That's an
   // acceptable cost: a chunk spanning two pages couldn't be given one accurate
   // page number anyway, and precise page attribution is the whole point here.
-  const pageChunks: { content: string; pageNumber?: number }[] = pageTexts.flatMap(
+  // chunkIndex records each chunk's place on its page, so a passage that runs
+  // over a chunk boundary (a room's keyed entry, for example) can be read on.
+  const pageChunks: { content: string; pageNumber?: number; chunkIndex: number }[] = pageTexts.flatMap(
     (pageText, i) =>
-      chunkText(pageText).map((content) => ({
+      chunkText(pageText).map((content, chunkIndex) => ({
         content,
+        chunkIndex,
         ...(isPdf ? { pageNumber: i + 1 } : {}),
       }))
   );
@@ -123,6 +126,7 @@ export async function ingestCampaignPdf(
         source: 'user_pdf',
         category: 'module',
         title: fileName,
+        chunkIndex: chunk.chunkIndex,
         ...(chunk.pageNumber != null ? { pageNumber: chunk.pageNumber } : {}),
         ...(youtubeVideoId ? { youtubeVideoId } : {}),
         ...(imageRef ? { imageRef } : {}),
