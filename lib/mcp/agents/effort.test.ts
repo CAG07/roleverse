@@ -1,14 +1,23 @@
 // lib/mcp/agents/effort.test.ts
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { agentOutputConfig, effortFromEnv, gameMasterOutputConfig } from './effort';
 
 describe('agent effort defaults', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   it('keeps the Game Master at medium for map reading, and the other agents at low', () => {
-    delete process.env.ANTHROPIC_GM_EFFORT;
-    delete process.env.ANTHROPIC_AGENT_EFFORT;
+    vi.stubEnv('ANTHROPIC_GM_EFFORT', '');
+    vi.stubEnv('ANTHROPIC_AGENT_EFFORT', '');
     expect(gameMasterOutputConfig()).toEqual({ effort: 'medium' });
     expect(agentOutputConfig()).toEqual({ effort: 'low' });
+  });
+
+  it('follows the Vercel settings when given', () => {
+    vi.stubEnv('ANTHROPIC_GM_EFFORT', 'high');
+    vi.stubEnv('ANTHROPIC_AGENT_EFFORT', 'medium');
+    expect(gameMasterOutputConfig()).toEqual({ effort: 'high' });
+    expect(agentOutputConfig()).toEqual({ effort: 'medium' });
   });
 });
 

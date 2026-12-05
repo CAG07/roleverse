@@ -10,6 +10,10 @@
 // and Oracle don't read maps and run at low. Vercel settings change either
 // without a code change: ANTHROPIC_GM_EFFORT for the Game Master,
 // ANTHROPIC_AGENT_EFFORT for the others (low, medium or high).
+//
+// Effort is sent on every chat agent's call, so ANTHROPIC_MODEL and
+// ANTHROPIC_GM_MODEL must be models that accept it (Claude Sonnet 5.5 and
+// other current models do; some older ones reject the request).
 
 export type AgentEffort = 'low' | 'medium' | 'high';
 

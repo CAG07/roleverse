@@ -7,7 +7,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prepareGameMasterTurn, streamGameMasterAgent } from '@/lib/mcp/agents/game-master';
 import { streamLoreKeeperAgent } from '@/lib/mcp/agents/lore-keeper';
 import { streamRulesArbiterAgent } from '@/lib/mcp/agents/rules-arbiter';
-import { routeMessage } from '@/lib/mcp/coordinator';
+import { likelyGameMaster, routeMessage } from '@/lib/mcp/coordinator';
 import { buildPartyContext } from '@/lib/mcp/context/party-context';
 import { registerRollDiceTool } from '@/lib/mcp/tools/roll-dice';
 import { registerRollComplicationTool } from '@/lib/mcp/tools/roll-complication';
@@ -144,10 +144,16 @@ export async function POST(
   // --- Route via Haiku coordinator + resolve party context, once, in parallel ---
   // (runs before stream opens; party context is passed to whichever agent handles
   // the message so routing doesn't determine whether the agent can see the party).
-  // The Game Master's lookups start at the same time: most messages go to it,
-  // and if another agent answers they are dropped (they only read).
+  // The Game Master's lookups start at the same time when the message looks
+  // like one for it (no rules or recall keywords), so they overlap routing. A
+  // rules or recall question skips them: they include paid embedding calls
+  // and a map download the other agents don't use. If the router disagrees
+  // with the guess, the early lookups are dropped (they only read) or the
+  // Game Master's are done after routing, as before.
   const partyContextLookup = buildPartyContext(session.campaign_id as string);
-  const gameMasterPrep = prepareGameMasterTurn(message, mcpContext, history, partyContextLookup);
+  const gameMasterPrep = likelyGameMaster(message)
+    ? prepareGameMasterTurn(message, mcpContext, history, partyContextLookup)
+    : undefined;
   const [agentRole, partyContext] = await Promise.all([routeMessage(message), partyContextLookup]);
   timing.routed = Date.now();
   console.log(`[router] "${message.slice(0, 80)}" -> ${agentRole}`);
