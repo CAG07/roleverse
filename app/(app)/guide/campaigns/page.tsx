@@ -37,8 +37,8 @@ export default function CampaignsGuide() {
       <GuideSection topic="campaigns" id="uploading-source-material" />
       <p>
         Once a campaign exists, open its settings and look for the files panel. You can upload
-        the actual module you&apos;re running — a PDF, plain text, or Markdown file, up to 50MB
-        per file — and the Game Master will reference it directly while narrating your
+        the actual module you&apos;re running — a PDF, plain text, or Markdown file, or a map
+        image, up to 50MB per file — and the Game Master will reference it directly while narrating your
         sessions, instead of relying only on general knowledge of the system. The same panel
         works for house-rule documents: upload one and it gets the same treatment as a module.
       </p>
