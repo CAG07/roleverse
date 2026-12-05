@@ -2,6 +2,7 @@
 
 import { useState, useCallback, useEffect, useRef, type CSSProperties } from 'react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { ChevronDown, ChevronUp, Maximize2 } from 'lucide-react';
 import SessionSidebar from '@/components/session/SessionSidebar';
 import SceneDisplay from '@/components/session/SceneDisplay';
@@ -20,6 +21,7 @@ import {
   type CharacterDataUpdateCallback,
 } from '@/lib/characters/character-data-update-context';
 import { normalizeMarchingOrder, type MarchingOrder } from '@/lib/characters/marching-order';
+import { editCharacterHref } from '@/lib/characters/edit-return';
 import type { SceneMedia, Character, TranscriptEntry } from '@/lib/types/session';
 import styles from './SessionPageClient.module.css';
 
@@ -28,14 +30,6 @@ import styles from './SessionPageClient.module.css';
 type MobileTab = 'chat' | 'character' | 'sidebar';
 
 type CharacterStatus = 'active' | 'unconscious' | 'dead';
-
-// Matches PartyStatus.tsx's statusDotColor — kept in sync so the avatar strip
-// and the Party Status panel always agree on what each color means.
-const STATUS_DOT_COLOR: Record<CharacterStatus, string> = {
-  active: '#4a9a5a',
-  unconscious: '#c8873a',
-  dead: '#b02020',
-};
 
 const CHAT_FONT_SIZE_KEY = 'roleverse-chat-font-size-px';
 const DEFAULT_CHAT_FONT_SIZE_PX = 16;
@@ -93,6 +87,10 @@ export default function SessionPageClient({
         return { ...c, [column]: { ...current, [key]: value } };
       })
     );
+  }, []);
+  // A portrait added or removed on the sheet shows at once in the Party box.
+  const handleAvatarChange = useCallback((characterId: string, url: string | null) => {
+    setCharacters((prev) => prev.map((c) => (c.id === characterId ? { ...c, avatar_url: url } : c)));
   }, []);
   const [sceneMedia, setSceneMedia] = useState<SceneMedia | null>(initialSceneMedia);
   // Skip the first persistence write — sceneMedia already matches the DB
@@ -210,6 +208,7 @@ export default function SessionPageClient({
     currentHp: c.hp ?? 0,
     maxHp: c.max_hp ?? 0,
     status: computeCharacterStatus(c.hp, c.max_hp),
+    avatarUrl: c.avatar_url ?? null,
   }));
 
   // Build character data record for CharacterSheet
@@ -356,55 +355,52 @@ export default function SessionPageClient({
         <div
           className={`${styles.colRight}${mobileTab === 'character' ? ` ${styles.mobileActive}` : ''}`}
         >
-          {/* Party avatar selector */}
-          <div>
-            <div className={styles.sectionLabel}>Party</div>
-            {characters.length === 0 ? (
+          {/* Party: the marching order; a box opens that character's sheet below. */}
+          {partyStatus.length > 0 ? (
+            <>
+              <PartyStatus
+                members={partyStatus}
+                marchingOrder={marchingOrder}
+                onMarchingOrderChange={handleMarchingOrderChange}
+                selectedId={selectedCharacterId}
+                onOpenCharacter={(id) => setSelectedCharacterId((current) => (current === id ? null : id))}
+              />
+              {marchingOrderSaveFailed && (
+                <p className={styles.marchingOrderError} role="alert">
+                  Could not save the marching order. The displayed order was restored to the last
+                  saved formation.
+                </p>
+              )}
+            </>
+          ) : (
+            <div>
+              <div className={styles.sectionLabel}>Party</div>
               <p className={styles.noCharacterText}>No characters in this campaign yet.</p>
-            ) : (
-              <div className={styles.partyAvatars}>
-                {partyStatus.map((member) => {
-                  const initials = member.characterName
-                    .split(' ')
-                    .map((n) => n[0])
-                    .join('')
-                    .slice(0, 2);
-                  const isSelected = selectedCharacterId === member.id;
-                  const dotColor = STATUS_DOT_COLOR[member.status];
-                  return (
-                    <button
-                      key={member.id}
-                      className={`${styles.avatarBtn}${isSelected ? ` ${styles.selected}` : ''}`}
-                      onClick={() => setSelectedCharacterId(isSelected ? null : member.id)}
-                      title={member.characterName}
-                      type="button"
-                    >
-                      <div className={styles.avatarCircle}>{initials}</div>
-                      <span className={styles.avatarName}>
-                        {member.characterName.split(' ')[0]}
-                      </span>
-                      <span className={styles.hpDot} style={{ backgroundColor: dotColor }} />
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+            </div>
+          )}
 
           {/* Character sheet */}
           {selectedCharacterData && selectedCharacter ? (
             <>
               <div className={styles.sheetHeaderRow}>
                 <span className={styles.sectionLabel}>Character</span>
-                <button
-                  type="button"
-                  className={styles.maximizeBtn}
-                  onClick={() => setSheetMaximized(true)}
-                  aria-label="Maximize character sheet"
-                  title="Maximize character sheet"
-                >
-                  <Maximize2 size={12} />
-                </button>
+                <div className={styles.sheetHeaderActions}>
+                  <Link
+                    href={editCharacterHref(campaignId, selectedCharacter.id, 'session')}
+                    className={styles.editSheetLink}
+                  >
+                    Edit sheet
+                  </Link>
+                  <button
+                    type="button"
+                    className={styles.maximizeBtn}
+                    onClick={() => setSheetMaximized(true)}
+                    aria-label="Maximize character sheet"
+                    title="Maximize character sheet"
+                  >
+                    <Maximize2 size={12} />
+                  </button>
+                </div>
               </div>
               <CharacterSheet
                 characterId={selectedCharacter.id}
@@ -424,36 +420,20 @@ export default function SessionPageClient({
                 equipment={selectedCharacter.equipment ?? []}
                 rawGameDataStats={selectedCharacter.game_data_stats ?? {}}
                 funnelParty={funnelParty}
+                avatarUrl={selectedCharacter.avatar_url ?? null}
+                onAvatarChange={(url) => handleAvatarChange(selectedCharacter.id, url)}
+                editHref={editCharacterHref(campaignId, selectedCharacter.id, 'session')}
               />
             </>
           ) : (
-            <div className={styles.noCharacter}>
-              <p className={styles.noCharacterText}>
-                {characters.length === 0
-                  ? 'No characters in this campaign yet.'
-                  : 'Select a character above to view their sheet'}
-              </p>
-            </div>
+            characters.length > 0 && (
+              <div className={styles.noCharacter}>
+                <p className={styles.noCharacterText}>Select a character above to view their sheet</p>
+              </div>
+            )
           )}
 
           <div className={styles.panelDivider} />
-          {partyStatus.length > 0 ? (
-            <>
-              <PartyStatus
-                members={partyStatus}
-                marchingOrder={marchingOrder}
-                onMarchingOrderChange={handleMarchingOrderChange}
-              />
-              {marchingOrderSaveFailed && (
-                <p className={styles.marchingOrderError} role="alert">
-                  Could not save the marching order. The displayed order was restored to the last
-                  saved formation.
-                </p>
-              )}
-            </>
-          ) : (
-            <p className={styles.noCharacterText}>No party members besides the DM yet.</p>
-          )}
           <MapLocation campaignId={campaignId} refreshKey={replyCount} />
           <div className={styles.panelDivider} />
           <SessionNotes campaignId={campaignId} />

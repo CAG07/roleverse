@@ -209,67 +209,6 @@
   border-color: var(--gold-dim);
 }
 
-/* Party avatar buttons */
-.partyAvatars {
-  display: flex;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-}
-.avatarBtn {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.25rem;
-  padding: 0.375rem;
-  background: none;
-  border: 1px solid var(--void-border);
-  cursor: pointer;
-  transition:
-    background-color 0.15s,
-    border-color 0.15s;
-  position: relative;
-}
-.avatarBtn:hover {
-  border-color: var(--crimson-dim);
-  background: var(--void-surface);
-}
-.avatarBtn.selected {
-  border-color: var(--gold);
-  background: var(--gold-subtle);
-}
-.avatarCircle {
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-family: var(--font-heading);
-  font-size: 0.75rem;
-  font-weight: 700;
-  color: var(--ivory);
-  background: var(--crimson-dim);
-  border: 1px solid var(--crimson);
-}
-.avatarName {
-  font-family: var(--font-body);
-  font-size: 0.75rem;
-  color: var(--ivory-muted);
-  max-width: 52px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.hpDot {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  border: 1px solid var(--void-mid);
-}
-
 /* No character selected */
 .noCharacter {
   display: flex;
@@ -378,4 +317,20 @@
 .btnCancel:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* Character sheet header: "Edit sheet" and maximize. */
+.sheetHeaderActions {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+.editSheetLink {
+  font-family: var(--font-body);
+  font-size: 0.75rem;
+  color: var(--gold);
+  text-decoration: none;
+}
+.editSheetLink:hover {
+  text-decoration: underline;
 }

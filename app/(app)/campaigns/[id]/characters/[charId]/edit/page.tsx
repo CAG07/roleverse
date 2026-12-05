@@ -1,13 +1,16 @@
 import { notFound } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { EditCharacterPage } from '@/components/character/EditCharacterPage';
+import { parseEditReturn } from '@/lib/characters/edit-return';
 
 interface Props {
   params: Promise<{ id: string; charId: string }>;
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }
 
-export default async function EditCharacterRoute({ params }: Props) {
+export default async function EditCharacterRoute({ params, searchParams }: Props) {
   const { id, charId } = await params;
+  const returnTo = parseEditReturn((await searchParams).returnTo);
   const supabase = await createClient();
 
   const {
@@ -46,6 +49,7 @@ export default async function EditCharacterRoute({ params }: Props) {
 
   return (
     <EditCharacterPage
+      returnTo={returnTo}
       campaignId={id}
       campaignName={campaign.name as string}
       characterId={charId}

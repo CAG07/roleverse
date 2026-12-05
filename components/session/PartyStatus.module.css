@@ -63,15 +63,69 @@
 }
 .memberBox {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 0.15rem;
-  cursor: grab;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
   user-select: none;
   touch-action: manipulation;
 }
-.memberBox:active {
-  cursor: grabbing;
+.memberBox:hover {
+  border-color: var(--crimson-dim);
+  background: var(--void-surface);
+}
+/* The character whose sheet is open. */
+.selected {
+  border-color: var(--gold);
+  background: var(--gold-subtle);
+}
+/* Portrait or initials: the same circle as the old Party avatar strip. */
+.avatarCircle {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-heading);
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--ivory);
+  background: var(--crimson-dim);
+  border: 1px solid var(--crimson);
+}
+.avatarImage {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.memberText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+/* Move handle: drag the box, or pick it up here (keyboard and touch). */
+.moveHandle {
+  flex-shrink: 0;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  padding: 0 0.1rem;
+  background: none;
+  border: none;
+  color: var(--ivory-dim);
+  cursor: grab;
+}
+.moveHandle:hover,
+.moveHandle[aria-pressed='true'] {
+  color: var(--gold);
+}
+.moveHandle:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 1px;
 }
 .emptyPlace {
   border-style: dashed;
@@ -106,7 +160,7 @@
   border-radius: 50%;
   flex-shrink: 0;
 }
-/* Same colors as SessionPageClient.tsx's STATUS_DOT_COLOR avatar strip. */
+/* Character status: active, unconscious, dead. */
 .dotActive {
   background-color: #4a9a5a;
 }

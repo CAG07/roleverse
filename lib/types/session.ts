@@ -89,5 +89,7 @@ export interface Character {
   game_data_custom?: unknown[];
   equipment?: unknown[];
   spells?: Record<string, unknown> | unknown[];
+  /** Public URL of the character's portrait (lib/characters/portrait.ts). */
+  avatar_url?: string | null;
   created_at: string;
 }

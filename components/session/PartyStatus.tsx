@@ -1,14 +1,17 @@
 'use client';
 
-// Party Status doubles as the marching order: ranks of two, front to back
-// (lib/characters/marching-order.ts). Rearrange by dragging a box onto another
-// place, or by selecting a box (click, tap, Enter or Space) and then the place
-// to move it to; touch screens and keyboards use the second way. Moving onto
-// a filled place swaps the two characters. While a box is picked up, an empty
+// The session's Party panel, which doubles as the marching order: ranks of
+// two, front to back (lib/characters/marching-order.ts). Clicking a box opens
+// that character's sheet. Rearrange by dragging a box onto another place, or
+// with a box's move handle (click, tap, Enter or Space) and then the place to
+// move it to; touch screens and keyboards use the handle. Moving onto a
+// filled place swaps the two characters. While a box is picked up, an empty
 // rank appears at the rear so a character can be moved behind everyone.
 
 import { useState, type DragEvent, type KeyboardEvent } from 'react';
+import { GripVertical } from 'lucide-react';
 import { RANK_SIZE, swapPlaces, type MarchingOrder, type SlotPosition } from '@/lib/characters/marching-order';
+import { initialsOf } from '@/lib/characters/initials';
 import styles from './PartyStatus.module.css';
 
 interface PartyMember {
@@ -18,12 +21,18 @@ interface PartyMember {
   currentHp: number;
   maxHp: number;
   status: 'active' | 'unconscious' | 'dead';
+  /** The character's portrait, shown in the box's circle; initials without one. */
+  avatarUrl?: string | null;
 }
 
 interface PartyStatusProps {
   members: PartyMember[];
   marchingOrder: MarchingOrder;
   onMarchingOrderChange: (order: MarchingOrder) => void;
+  /** The character whose sheet is open, if any. */
+  selectedId?: string | null;
+  /** Opens (or, for the open one, closes) a character's sheet. */
+  onOpenCharacter?: (id: string) => void;
 }
 
 const statusDotClass: Record<PartyMember['status'], string> = {
@@ -42,7 +51,13 @@ function samePlace(a: SlotPosition | null, b: SlotPosition): boolean {
   return a !== null && a.rank === b.rank && a.place === b.place;
 }
 
-export default function PartyStatus({ members, marchingOrder, onMarchingOrderChange }: PartyStatusProps) {
+export default function PartyStatus({
+  members,
+  marchingOrder,
+  onMarchingOrderChange,
+  selectedId = null,
+  onOpenCharacter,
+}: PartyStatusProps) {
   const [picked, setPicked] = useState<SlotPosition | null>(null);
   const [dropTarget, setDropTarget] = useState<SlotPosition | null>(null);
   const byId = new Map(members.map((m) => [m.id, m]));
@@ -55,15 +70,25 @@ export default function PartyStatus({ members, marchingOrder, onMarchingOrderCha
     setDropTarget(null);
   };
 
-  const handleSelect = (position: SlotPosition, filled: boolean) => {
+  // A box: while someone is picked up, the place to move them to; otherwise
+  // the character's sheet.
+  const handleSelect = (position: SlotPosition, memberId: string | null) => {
     if (picked) moveTo(position);
-    else if (filled) setPicked(position);
+    else if (memberId) onOpenCharacter?.(memberId);
   };
 
-  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>, position: SlotPosition, filled: boolean) => {
+  // The move handle picks a character up, or puts them back down.
+  const handlePick = (position: SlotPosition) => {
+    if (samePlace(picked, position)) setPicked(null);
+    else if (picked) moveTo(position);
+    else setPicked(position);
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>, position: SlotPosition, memberId: string | null) => {
+    if (e.target !== e.currentTarget) return; // the move handle handles its own keys
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      handleSelect(position, filled);
+      handleSelect(position, memberId);
     } else if (e.key === 'Escape') {
       setPicked(null);
     }
@@ -89,7 +114,7 @@ export default function PartyStatus({ members, marchingOrder, onMarchingOrderCha
 
   return (
     <div className={styles.partyStatus}>
-      <div className={styles.sectionLabel}>Party Status</div>
+      <div className={styles.sectionLabel}>Party</div>
       {members.length === 0 ? (
         <div className={styles.memberList}>
           <p className={styles.empty}>No party members yet.</p>
@@ -99,7 +124,7 @@ export default function PartyStatus({ members, marchingOrder, onMarchingOrderCha
           <p className={styles.hint}>
             {picked
               ? 'Choose where to move them, or press Escape to cancel.'
-              : 'Marching order, front to back. Drag to rearrange.'}
+              : 'Marching order, front to back. Select a character for their sheet; drag to rearrange.'}
           </p>
           <div className={styles.memberList}>
             {ranks.map((rank, r) => (
@@ -112,6 +137,7 @@ export default function PartyStatus({ members, marchingOrder, onMarchingOrderCha
                     member ? styles.memberBox : styles.emptyPlace,
                     samePlace(picked, position) ? styles.picked : '',
                     samePlace(dropTarget, position) ? styles.dropTarget : '',
+                    member && member.id === selectedId ? styles.selected : '',
                   ]
                     .filter(Boolean)
                     .join(' ');
@@ -124,8 +150,8 @@ export default function PartyStatus({ members, marchingOrder, onMarchingOrderCha
                         role="button"
                         tabIndex={picked ? 0 : -1}
                         aria-label={`Empty place, ${rankLabel(r, ranks.length)} rank, ${p === 0 ? 'left' : 'right'}. Select to move here.`}
-                        onClick={() => handleSelect(position, false)}
-                        onKeyDown={(e) => handleKeyDown(e, position, false)}
+                        onClick={() => handleSelect(position, null)}
+                        onKeyDown={(e) => handleKeyDown(e, position, null)}
                         {...dropHandlers(position)}
                       />
                     );
@@ -137,8 +163,8 @@ export default function PartyStatus({ members, marchingOrder, onMarchingOrderCha
                       className={classNames}
                       role="button"
                       tabIndex={0}
-                      aria-pressed={samePlace(picked, position)}
-                      aria-label={`${member.characterName}, ${member.characterClass}, ${member.maxHp > 0 ? `${member.currentHp} of ${member.maxHp} HP` : 'HP not set'}, ${rankLabel(r, ranks.length)} rank. Select to move.`}
+                      aria-pressed={member.id === selectedId}
+                      aria-label={`${member.characterName}, ${member.characterClass}, ${member.maxHp > 0 ? `${member.currentHp} of ${member.maxHp} HP` : 'HP not set'}, ${rankLabel(r, ranks.length)} rank. ${picked ? 'Select to move here.' : 'Select to open their sheet.'}`}
                       draggable
                       onDragStart={(e) => {
                         e.dataTransfer.effectAllowed = 'move';
@@ -149,20 +175,46 @@ export default function PartyStatus({ members, marchingOrder, onMarchingOrderCha
                         setPicked(null);
                         setDropTarget(null);
                       }}
-                      onClick={() => handleSelect(position, true)}
-                      onKeyDown={(e) => handleKeyDown(e, position, true)}
+                      onClick={() => handleSelect(position, member.id)}
+                      onKeyDown={(e) => handleKeyDown(e, position, member.id)}
                       {...dropHandlers(position)}
                     >
-                      <div className={styles.memberTop}>
-                        <span className={`${styles.statusDot} ${statusDotClass[member.status]}`} />
-                        <span className={styles.memberName}>{member.characterName}</span>
+                      <div className={styles.avatarCircle}>
+                        {member.avatarUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element -- a user upload from Supabase Storage
+                          <img className={styles.avatarImage} src={member.avatarUrl} alt="" />
+                        ) : (
+                          initialsOf(member.characterName)
+                        )}
                       </div>
-                      <div className={styles.memberBottom}>
-                        <span className={styles.memberClass}>{member.characterClass}</span>
-                        <span className={styles.memberHp}>
-                          {member.maxHp > 0 ? `${member.currentHp}/${member.maxHp}` : '—/—'}
-                        </span>
+                      <div className={styles.memberText}>
+                        <div className={styles.memberTop}>
+                          <span className={`${styles.statusDot} ${statusDotClass[member.status]}`} />
+                          <span className={styles.memberName}>{member.characterName}</span>
+                        </div>
+                        <div className={styles.memberBottom}>
+                          <span className={styles.memberClass}>{member.characterClass}</span>
+                          <span className={styles.memberHp}>
+                            {member.maxHp > 0 ? `${member.currentHp}/${member.maxHp}` : '—/—'}
+                          </span>
+                        </div>
                       </div>
+                      <button
+                        type="button"
+                        className={styles.moveHandle}
+                        aria-pressed={samePlace(picked, position)}
+                        aria-label={`Move ${member.characterName} in the marching order`}
+                        title="Move in the marching order"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handlePick(position);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') setPicked(null);
+                        }}
+                      >
+                        <GripVertical size={12} />
+                      </button>
                     </div>
                   );
                 })}

@@ -9,6 +9,7 @@ import { createClient } from '@/lib/supabase/client';
 import { GeneratingIndicator } from '@/components/ui/GeneratingIndicator';
 import SystemFields, { buildCharacterColumns, hydrateSystemFieldsValue } from './SystemFields';
 import type { SystemFieldsValue } from './SystemFields';
+import { editReturnPath, type EditReturn } from '@/lib/characters/edit-return';
 
 export interface EditCharacterGameData {
   game_data_stats: Record<string, unknown> | null;
@@ -18,6 +19,8 @@ export interface EditCharacterGameData {
 }
 
 interface EditCharacterPageProps {
+  /** Where saving, cancelling and "back" go: the session when opened from it. */
+  returnTo?: EditReturn;
   campaignId: string;
   campaignName: string;
   characterId: string;
@@ -33,6 +36,7 @@ interface EditCharacterPageProps {
 }
 
 export function EditCharacterPage({
+  returnTo = null,
   campaignId,
   campaignName,
   characterId,
@@ -47,6 +51,7 @@ export function EditCharacterPage({
   initialGameData,
 }: EditCharacterPageProps) {
   const router = useRouter();
+  const backHref = editReturnPath(campaignId, characterId, returnTo);
   const isDcc = gameSystem === 'DCC';
   const minLevel = isDcc ? 0 : 1;
   const [name, setName] = useState(initialName);
@@ -201,7 +206,7 @@ export function EditCharacterPage({
         return;
       }
 
-      router.push(`/campaigns/${campaignId}/characters/${characterId}`);
+      router.push(backHref);
     } catch {
       setError('An unexpected error occurred. Please try again.');
     } finally {
@@ -212,10 +217,10 @@ export function EditCharacterPage({
   return (
     <div className={styles.root}>
       <Link
-        href={`/campaigns/${campaignId}/characters/${characterId}`}
+        href={backHref}
         className={styles.backLink}
       >
-        ← Back to Character
+        {returnTo === 'session' ? '← Back to Session' : '← Back to Character'}
       </Link>
 
       <h1 className={styles.pageTitle}>Edit Character</h1>
@@ -366,7 +371,7 @@ export function EditCharacterPage({
               {loading ? 'Saving…' : 'Save Changes'}
             </button>
             <Link
-              href={`/campaigns/${campaignId}/characters/${characterId}`}
+              href={backHref}
               className={styles.btnCancel}
             >
               Cancel

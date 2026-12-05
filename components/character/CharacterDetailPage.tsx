@@ -74,6 +74,7 @@ export interface CharacterDetail {
   game_data_custom: unknown[] | null;
   equipment: unknown[] | null;
   spells: unknown[] | null;
+  avatar_url?: string | null;
   updated_at: string;
 }
 
@@ -230,6 +231,12 @@ export function CharacterDetailPage({
         metaParts={metaParts}
         hp={character.hp}
         maxHp={character.max_hp}
+        portrait={{
+          characterId: character.id,
+          avatarUrl: character.avatar_url,
+          onChange: () => router.refresh(),
+          editable: true,
+        }}
       />
 
       <div className={styles.actionsSection}>
