@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }));
 
 import {
+  dropOverlapCopies,
   extractKeyedEntry,
   headingOffsets,
   keyNumberOf,
@@ -20,6 +21,21 @@ import {
 import { chunkText } from '@/lib/rag/chunk';
 
 describe('level sections', () => {
+  it('finds headings by the line rule', () => {
+    const found = (line: string, heading = 'ENTRANCE LEVEL') =>
+      headingOffsets(line, heading).length > 0;
+    expect(found('PART 3: KEY TO THE ENTRANCE LEVEL')).toBe(true);
+    expect(found('THE ENTRANCE LEVEL (EL)')).toBe(true);
+    expect(found('ENTRANCE LEVEL.')).toBe(true);
+    expect(found('Entrance Level')).toBe(true);
+    expect(found('LEVEL 1: THE CAVES', 'LEVEL 1')).toBe(true);
+    expect(found('LEVEL 1 - THE CAVES', 'LEVEL 1')).toBe(true);
+    expect(found('ENTRANCE LEVEL ENCOUNTERS')).toBe(false);
+    expect(found('The ENTRANCE LEVEL is dark.')).toBe(false);
+    expect(found('LEVEL 1-2', 'LEVEL 1')).toBe(false);
+    expect(found('LEVEL 10', 'LEVEL 1')).toBe(false);
+  });
+
   it('turns a map label into the heading a module prints', () => {
     expect(levelHeading('Entrance Level (EL)')).toBe('ENTRANCE LEVEL');
     expect(levelHeading('Guard Tower Level (TL)')).toBe('GUARD TOWER LEVEL');
@@ -34,14 +50,25 @@ describe('level sections', () => {
     expect(headingOffsets("THE LORD'S TOWER\n1. Hall.", 'THE LORD S TOWER')).toEqual([0]);
   });
 
-  const place = (page: number, chunk = `c${page}`, offset = 0, order: number | null = null): TextPlace => ({
+  const place = (
+    page: number,
+    chunk = `c${page}`,
+    offset = 0,
+    order: number | null = null
+  ): TextPlace => ({
     file: 'module.pdf',
     page,
     order,
     chunk,
     offset,
   });
-  const mark = (heading: string, page: number, chunk = `c${page}`, offset = 0, order: number | null = null): HeadingMark => ({
+  const mark = (
+    heading: string,
+    page: number,
+    chunk = `c${page}`,
+    offset = 0,
+    order: number | null = null
+  ): HeadingMark => ({
     ...place(page, chunk, offset, order),
     heading,
   });
@@ -58,7 +85,9 @@ describe('level sections', () => {
     const marks = [mark('ENTRANCE LEVEL', 10), mark('UPPER LEVEL', 18, 'c18', 900)];
     expect(sectionAt(place(18, 'c18', 200), marks)).toBe('ENTRANCE LEVEL');
     expect(sectionAt(place(18, 'c18', 1200), marks)).toBe('UPPER LEVEL');
-    expect(sectionAt(place(18, 'other', 0, 3), [mark('UPPER LEVEL', 18, 'c18', 0, 2)])).toBe('UPPER LEVEL');
+    expect(sectionAt(place(18, 'other', 0, 3), [mark('UPPER LEVEL', 18, 'c18', 0, 2)])).toBe(
+      'UPPER LEVEL'
+    );
     // Different chunks on one page with no recorded order: can't tell.
     expect(sectionAt(place(18, 'other'), marks)).toBe('unknown');
   });
@@ -66,12 +95,16 @@ describe('level sections', () => {
 
 describe('module key styles across systems', () => {
   it('reads letter-and-number keys with or without punctuation (WotC, Paizo)', () => {
-    expect(extractKeyedEntry('K1. Front Courtyard. Ravens watch.\nK2. Center Court.', 'K1', null)).toBe(
-      'K1. Front Courtyard. Ravens watch.'
-    );
-    expect(extractKeyedEntry('A1 Entrance Hall\nThe doors are oak.\nA2 Guard Post\nTwo guards.', 'A1', null)).toBe(
-      'A1 Entrance Hall\nThe doors are oak.'
-    );
+    expect(
+      extractKeyedEntry('K1. Front Courtyard. Ravens watch.\nK2. Center Court.', 'K1', null)
+    ).toBe('K1. Front Courtyard. Ravens watch.');
+    expect(
+      extractKeyedEntry(
+        'A1 Entrance Hall\nThe doors are oak.\nA2 Guard Post\nTwo guards.',
+        'A1',
+        null
+      )
+    ).toBe('A1 Entrance Hall\nThe doors are oak.');
   });
 
   it('reads DCC-style compound keys and stops at the next area', () => {
@@ -80,9 +113,87 @@ describe('module key styles across systems', () => {
     expect(extractKeyedEntry(text, '1-1', null)).toBe('Area 1-1 – The Entrance: A ramp descends.');
   });
 
+  it("keeps a DCC area's own numbered list", () => {
+    const text =
+      'Area 1-2 – The Shrine: Roll 1d4:\n1. The idol glows.\n2. A ghost appears.\n3. Nothing.\nArea 1-3 – Hall';
+    expect(extractKeyedEntry(text, '1-2', null)).toBe(
+      'Area 1-2 – The Shrine: Roll 1d4:\n1. The idol glows.\n2. A ghost appears.\n3. Nothing.'
+    );
+  });
+
+  it('keeps dice-range rows inside an area or room', () => {
+    const area =
+      'Area 1-2 - The Crypt: Roll 1d6 when opened:\n1-2: Nothing happens here.\n3-4: A skeleton rises.\n5-6: Gas.\nArea 1-3 - Hall';
+    expect(extractKeyedEntry(area, '1-2', null)).toBe(
+      'Area 1-2 - The Crypt: Roll 1d6 when opened:\n1-2: Nothing happens here.\n3-4: A skeleton rises.\n5-6: Gas.'
+    );
+    const room = '3. Den: Goblins dice here.\n3-4: they play dice.\n4. Store: Sacks.';
+    expect(extractKeyedEntry(room, '3', null)).toBe(
+      '3. Den: Goblins dice here.\n3-4: they play dice.'
+    );
+  });
+
+  it('reads dotted keys and stops at the next one', () => {
+    const text = '3.4. Guard Room: Two guards.\n3.5. Armory: Racks of spears.\n4. Next';
+    expect(extractKeyedEntry(text, '3.4', null)).toBe('3.4. Guard Room: Two guards.');
+  });
+
+  it("doesn't take stat text for the next room's key", () => {
+    const text =
+      '14. Vault: The lock is tricky. DC15 Dexterity check opens it without the trap.\n15. Hall';
+    expect(extractKeyedEntry(text, '14', null)).toBe(
+      '14. Vault: The lock is tricky. DC15 Dexterity check opens it without the trap.'
+    );
+  });
+
+  it('treats a level name inside a sentence as text, not a heading', () => {
+    const text =
+      '14. Shrine: The altar is cold. The DUNGEON MASTER should roll for surprise.\n15. Hall';
+    expect(readEntry(text, '14', null, ['DUNGEON'])?.entry).toBe(
+      '14. Shrine: The altar is cold. The DUNGEON MASTER should roll for surprise.'
+    );
+  });
+
+  it('keeps a short entry that runs on past its chunk as a description', () => {
+    const titleOnly = { entry: '14. Shrine of Orcus:', sameFile: true, runsOn: true };
+    const rumour = {
+      entry: `14. ${'A rumour about a shrine somewhere in the hills. '.repeat(3)}`,
+      sameFile: true,
+      runsOn: false,
+    };
+    expect(shortlistEntries([titleOnly, rumour])).toEqual([titleOnly, rumour]);
+  });
+
+  it('drops a heading copied into the next chunk’s overlap, keeping the one that orders correctly', () => {
+    const chunk3 = 'x'.repeat(1000) + '\n12. Last room.\nDUNGEON LEVEL\n1. Guard.';
+    const chunk4 = chunk3.slice(-200) + '\n2. Store.';
+    const rows = new Map([
+      ['c3', { id: 'c3', content: chunk3, metadata: {} }],
+      ['c4', { id: 'c4', content: chunk4, metadata: {} }],
+    ]);
+    const at3 = chunk3.indexOf('DUNGEON LEVEL');
+    const at4 = chunk4.indexOf('DUNGEON LEVEL');
+    const marks = [
+      { file: 'f', page: 9, order: 3, chunk: 'c3', offset: at3, heading: 'DUNGEON LEVEL' },
+      { file: 'f', page: 9, order: 4, chunk: 'c4', offset: at4, heading: 'DUNGEON LEVEL' },
+    ];
+    const kept = dropOverlapCopies(marks, rows);
+    expect(kept).toEqual([marks[1]]);
+    // "12." in chunk 4's overlap comes before the heading copy there.
+    const twelve = { file: 'f', page: 9, order: 4, chunk: 'c4', offset: chunk4.indexOf('12.') };
+    expect(
+      sectionAt(twelve, [
+        { file: 'f', page: 2, order: null, chunk: 'c2', offset: 0, heading: 'ENTRANCE LEVEL' },
+        ...kept,
+      ])
+    ).toBe('ENTRANCE LEVEL');
+  });
+
   it('ignores a bare key with nothing after it', () => {
     expect(extractKeyedEntry('Contents\n1.\n1A. Two passageways.', '1', null)).toBeNull();
-    expect(extractKeyedEntry('Contents\n1.\n1A. Two passageways.', '1A', null)).toBe('1A. Two passageways.');
+    expect(extractKeyedEntry('Contents\n1.\n1A. Two passageways.', '1A', null)).toBe(
+      '1A. Two passageways.'
+    );
   });
 
   it("stops at the next level's heading even when its rooms number from 1 again", () => {
@@ -96,8 +207,15 @@ describe('module key styles across systems', () => {
 
 describe('stitchFrom', () => {
   it('rejoins an entry that starts near the end of one chunk and runs into the next', () => {
-    const para = (n: number) => `Paragraph ${n}. ${'The mosaic shows a red dragon and a silver maiden. '.repeat(14)}`;
-    const page = ['11. A pool room.', para(1), `12. This hexagonal room is decorated with mosaic tiles.`, para(2), para(3)].join('\n\n');
+    const para = (n: number) =>
+      `Paragraph ${n}. ${'The mosaic shows a red dragon and a silver maiden. '.repeat(14)}`;
+    const page = [
+      '11. A pool room.',
+      para(1),
+      `12. This hexagonal room is decorated with mosaic tiles.`,
+      para(2),
+      para(3),
+    ].join('\n\n');
     const chunks = chunkText(page).map((content) => ({ content }));
     expect(chunks.length).toBeGreaterThan(1);
     const start = chunks.find((c) => c.content.includes('12. This hexagonal'))!;
@@ -124,7 +242,9 @@ describe('stitchFrom', () => {
       { content: 'A keyhole glows blue-white in the floor. 13. A small room.' },
     ];
     const entry = extractKeyedEntry(stitchFrom(chunks[0], chunks), '12', null);
-    expect(entry).toBe('12. This hexagonal room is decorated with mosaics.\nA keyhole glows blue-white in the floor.');
+    expect(entry).toBe(
+      '12. This hexagonal room is decorated with mosaics.\nA keyhole glows blue-white in the floor.'
+    );
   });
 
   it("stops at a page's last chunk instead of re-reading earlier ones", () => {
@@ -132,7 +252,9 @@ describe('stitchFrom', () => {
       { content: '12. A mosaic room.', chunkIndex: 0 },
       { content: 'The chest holds:\n1. Potion\n2. Scroll', chunkIndex: 1 },
     ];
-    expect(stitchFrom(chunks[0], chunks)).toBe('12. A mosaic room.\nThe chest holds:\n1. Potion\n2. Scroll');
+    expect(stitchFrom(chunks[0], chunks)).toBe(
+      '12. A mosaic room.\nThe chest holds:\n1. Potion\n2. Scroll'
+    );
   });
 
   it('stops guessing when an unordered chunk without a key could be the real continuation', () => {
@@ -177,13 +299,20 @@ describe('room key lookup', () => {
   });
 
   it('finds an entry run together with the text before it, but not a mention inside a sentence', () => {
-    const runTogether = 'The door is locked. 14. This open area is a small worship alcove. 15. A long hall.';
-    expect(extractKeyedEntry(runTogether, '14', null)).toBe('14. This open area is a small worship alcove.');
-    expect(extractKeyedEntry('The key is found in room 14. Then the party leaves.', '14', null)).toBeNull();
+    const runTogether =
+      'The door is locked. 14. This open area is a small worship alcove. 15. A long hall.';
+    expect(extractKeyedEntry(runTogether, '14', null)).toBe(
+      '14. This open area is a small worship alcove.'
+    );
+    expect(
+      extractKeyedEntry('The key is found in room 14. Then the party leaves.', '14', null)
+    ).toBeNull();
   });
 
   it('accepts "Room 14" and the level abbreviation in front of the number', () => {
-    expect(extractKeyedEntry('EL 14: A worship alcove.', 'Room 14', 'EL')).toBe('EL 14: A worship alcove.');
+    expect(extractKeyedEntry('EL 14: A worship alcove.', 'Room 14', 'EL')).toBe(
+      'EL 14: A worship alcove.'
+    );
   });
 
   it('finds entries printed as "Room 14", "AREA 14:", "14 —" or a "Room 14" heading line', () => {
@@ -202,7 +331,8 @@ describe('room key lookup', () => {
   });
 
   it('keeps a numbered list inside the entry, stopping only at a higher room number', () => {
-    const text = '14. An alcove. The chest holds:\n1. Potion of healing\n2. Scroll of light\n15. A long hall.';
+    const text =
+      '14. An alcove. The chest holds:\n1. Potion of healing\n2. Scroll of light\n15. A long hall.';
     expect(extractKeyedEntry(text, '14', null)).toBe(
       '14. An alcove. The chest holds:\n1. Potion of healing\n2. Scroll of light'
     );
@@ -210,13 +340,21 @@ describe('room key lookup', () => {
 
   it('ignores an all-digit level abbreviation, which would make Room 14 match "114."', () => {
     expect(levelAbbreviation('Dungeon Level (1)')).toBeNull();
-    expect(extractKeyedEntry('114. The throne room.', '14', levelAbbreviation('Dungeon Level (1)'))).toBeNull();
+    expect(
+      extractKeyedEntry('114. The throne room.', '14', levelAbbreviation('Dungeon Level (1)'))
+    ).toBeNull();
   });
 
   it('prefers a real description to a table row, and the map’s own module', () => {
     const row = { entry: '2. Ghouls (2d4)', sameFile: true };
-    const otherFile = { entry: `2. ${'A dusty guard room with a broken table. '.repeat(3)}`, sameFile: false };
-    const ownFile = { entry: `2. ${'A cold cellar lined with empty racks. '.repeat(3)}`, sameFile: true };
+    const otherFile = {
+      entry: `2. ${'A dusty guard room with a broken table. '.repeat(3)}`,
+      sameFile: false,
+    };
+    const ownFile = {
+      entry: `2. ${'A cold cellar lined with empty racks. '.repeat(3)}`,
+      sameFile: true,
+    };
     expect(shortlistEntries([row, otherFile, ownFile])).toEqual([ownFile]);
     expect(shortlistEntries([row, otherFile])).toEqual([otherFile]);
     expect(shortlistEntries([row])).toEqual([row]);

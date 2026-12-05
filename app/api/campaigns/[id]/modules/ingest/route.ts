@@ -4,17 +4,30 @@
 // and Rules Arbiter can retrieve it (the Lore Keeper does not do RAG search).
 // Map pages are found and read afterwards through ../maps/route.ts; an
 // uploaded map image has no text and goes straight there.
+// PUT — the one-time upgrade of a file indexed before chunks recorded their
+// place on the page: its text is indexed again (maps untouched), so a room's
+// entry can be read whole. Runs only for a file that needs it (409 otherwise)
+// and doesn't count against the daily indexing limit; the new text replaces
+// the old only once it is all in.
 // DELETE — remove a file's indexed chunks, map chunks included, and its map
 // scan progress (called when the file itself is deleted from Storage, so RAG
 // content doesn't outlive its source).
 
 import { NextRequest, NextResponse } from 'next/server';
 
-import { ingestCampaignPdf, deleteIndexedPdfChunks } from '@/lib/rag/ingest-campaign-pdf';
+import {
+  ingestCampaignPdf,
+  deleteIndexedPdfChunks,
+  needsOrderedReindex,
+} from '@/lib/rag/ingest-campaign-pdf';
 import { deleteMapScan } from '@/lib/rag/map-scans';
 import { deleteMapImages } from '@/lib/rag/map-images';
 import { isImageMapFile } from '@/lib/rag/module-file-types';
-import { authAndCampaign, downloadModuleFile } from '@/lib/campaigns/module-file-access';
+import {
+  authAndCampaign,
+  downloadModuleFile,
+  moduleFileExists,
+} from '@/lib/campaigns/module-file-access';
 import { consumeAiQuota, quotaExceededResponse } from '@/lib/usage/quota';
 import { clientErrorMessage } from '@/lib/security/client-error';
 
@@ -68,10 +81,49 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       gameSystem,
       fileName,
       fileBuffer: file.buffer,
+      stillWanted: () => moduleFileExists(supabase, user.id, id, fileName),
     });
     return NextResponse.json(result);
   } catch (err) {
     const message = clientErrorMessage(err, 'Failed to index file', 'module-ingest');
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
+
+export async function PUT(request: NextRequest, { params }: RouteParams) {
+  const { id } = await params;
+  const { error, status, supabase, user, gameSystem } = await authAndCampaign(id);
+  if (error || !supabase || !user || !gameSystem) {
+    return NextResponse.json({ error }, { status });
+  }
+
+  const fileName = await readFileName(request);
+  if (fileName instanceof NextResponse) return fileName;
+
+  try {
+    if (isImageMapFile(fileName) || !(await needsOrderedReindex(supabase, id, fileName))) {
+      return NextResponse.json(
+        { error: 'This file is already up to date.', upToDate: true },
+        { status: 409 }
+      );
+    }
+    const file = await downloadModuleFile(supabase, user.id, id, fileName);
+    if (file.error !== null) return NextResponse.json({ error: file.error }, { status: 404 });
+    const result = await ingestCampaignPdf({
+      supabase,
+      campaignId: id,
+      userId: user.id,
+      gameSystem,
+      fileName,
+      fileBuffer: file.buffer,
+      stillWanted: () => moduleFileExists(supabase, user.id, id, fileName),
+    });
+    console.info(
+      `[module-ingest] Upgraded the index of ${fileName}: ${result.chunksIndexed} chunks`
+    );
+    return NextResponse.json(result);
+  } catch (err) {
+    const message = clientErrorMessage(err, 'Failed to update the file index', 'module-ingest');
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

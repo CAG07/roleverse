@@ -18,7 +18,8 @@ export async function authAndCampaign(campaignId: string): Promise<CampaignAcces
     error: authError,
   } = await supabase.auth.getUser();
 
-  if (authError || !user) return { error: 'Unauthorized', status: 401, supabase: null, user: null, gameSystem: null };
+  if (authError || !user)
+    return { error: 'Unauthorized', status: 401, supabase: null, user: null, gameSystem: null };
 
   const { data: campaign } = await supabase
     .from('campaigns')
@@ -27,7 +28,13 @@ export async function authAndCampaign(campaignId: string): Promise<CampaignAcces
     .single();
 
   if (!campaign || campaign.owner_id !== user.id) {
-    return { error: 'Campaign not found', status: 404, supabase: null, user: null, gameSystem: null };
+    return {
+      error: 'Campaign not found',
+      status: 404,
+      supabase: null,
+      user: null,
+      gameSystem: null,
+    };
   }
 
   return { error: null, status: 200, supabase, user, gameSystem: campaign.game_system as string };
@@ -45,4 +52,18 @@ export async function downloadModuleFile(
     .download(`${userId}/${campaignId}/${fileName}`);
   if (error || !data) return { buffer: null, error: error?.message ?? 'File not found in storage' };
   return { buffer: Buffer.from(await data.arrayBuffer()), error: null };
+}
+
+/** Whether the uploaded file is still in Storage (it may be deleted while it is being indexed). */
+export async function moduleFileExists(
+  supabase: SupabaseClient,
+  userId: string,
+  campaignId: string,
+  fileName: string
+): Promise<boolean> {
+  const { data, error } = await supabase.storage
+    .from(MODULE_BUCKET)
+    .list(`${userId}/${campaignId}`, { search: fileName, limit: 100 });
+  if (error) return true; // can't tell: keep the index rather than lose it
+  return (data ?? []).some((f) => f.name === fileName);
 }
