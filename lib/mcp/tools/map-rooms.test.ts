@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }));
 
-import { NEIGHBOR_ENTRY_NOTE, ROOM_KEY_HEADING, SCAN_NOTES_HEADING, formatKnownMaps, formatPosition, matchMapLabel, normalizeRoomKey } from './map-rooms';
+import { NEIGHBOR_ENTRY_NOTE, ROOM_KEY_HEADING, SCAN_NOTES_HEADING, formatKnownMaps, formatPosition, matchMapLabel, normalizeRoomKey, within } from './map-rooms';
 
 const LABELS = ['Upper Level (UL)', 'Guard Tower Level (TL)', 'Entrance Level (EL)'];
 
@@ -85,5 +85,12 @@ describe('prompt formatting', () => {
     const neighbor = { ...room, roomKey: '12', content: '## Entrance Level (EL) — Room 12' };
     const text = formatPosition(room, [neighbor], false, undefined, null, new Map([['12', '12. A mosaic room.']]));
     expect(text).toContain(`## Entrance Level (EL) — Room 12\n\n${NEIGHBOR_ENTRY_NOTE}\n12. A mosaic room.`);
+  });
+});
+
+describe('within', () => {
+  it('gives the value when it is ready in time, undefined otherwise', async () => {
+    expect(await within(Promise.resolve('entry'), 50)).toBe('entry');
+    expect(await within(new Promise((resolve) => setTimeout(() => resolve('late'), 200)), 20)).toBeUndefined();
   });
 });
