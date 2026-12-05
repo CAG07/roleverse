@@ -142,16 +142,30 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     }
     const pageNumber = step.pageNumber;
 
-    // Per-user daily cap: reading a page is one vision call and consumes one
-    // unit. Checking that page's rooms afterwards doesn't consume more: it is
-    // bounded by the page's room count. Consumed only once this request holds
-    // the claim and has a page to read, so a busy (409) or finished scan
+    // Per-user daily caps: reading a page is one vision call and consumes one
+    // map_page_read unit; checking a room is one vision call and consumes one
+    // map_room_check unit, before the call. Consumed only once this request
+    // holds the claim and has work to do, so a busy (409) or finished scan
     // spends nothing. When refused, the claim is released with no result
-    // recorded, leaving the scan's progress as it was. Fails open on RPC
-    // error; see lib/usage/quota.ts.
+    // recorded, leaving the scan's progress (and any unchecked rooms) as it
+    // was, to continue on a later day. Fails open on RPC error; see
+    // lib/usage/quota.ts.
     if (step.kind === 'read' && !(await consumeAiQuota(supabase, 'map_page_read')).allowed) {
       await recordPageResult(supabase, id, scan, null);
       return quotaExceededResponse('map_page_read');
+    }
+    let roomsToTry = step.kind === 'check' ? step.rooms : [];
+    if (step.kind === 'check') {
+      const allowed: typeof roomsToTry = [];
+      for (const room of roomsToTry) {
+        if (!(await consumeAiQuota(supabase, 'map_room_check')).allowed) break;
+        allowed.push(room);
+      }
+      if (allowed.length === 0) {
+        await recordPageResult(supabase, id, scan, null);
+        return quotaExceededResponse('map_room_check');
+      }
+      roomsToTry = allowed;
     }
 
     // A page that throws (download, embedding, or save failure) is recorded as
@@ -181,21 +195,21 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         // serverless timeouts (maxDuration above).
         console.info(`[maps] Read page ${pageNumber} of ${fileName} in ${Date.now() - startedAt}ms`);
       } else {
-        const checked = await checkMapRooms(ctx, pageNumber, step.rooms).catch((err) => {
+        const checked = await checkMapRooms(ctx, pageNumber, roomsToTry).catch((err) => {
           console.warn(`[maps] Room check failed on page ${pageNumber} of ${fileName}:`, err);
-          return 0;
+          return [];
         });
         console.info(
-          `[maps] Checked ${checked} of ${step.rooms.length} rooms on page ${pageNumber} of ${fileName} in ${Date.now() - startedAt}ms`
+          `[maps] Checked ${checked.length} of ${roomsToTry.length} rooms on page ${pageNumber} of ${fileName} in ${Date.now() - startedAt}ms`
         );
-        result = afterRoomCheck(scan.pageResults.find((r) => r.pageNumber === pageNumber)!, step.rooms);
+        result = afterRoomCheck(scan.pageResults.find((r) => r.pageNumber === pageNumber)!, roomsToTry, checked);
       }
     } catch (err) {
       console.warn(`[maps] Failed on map page ${pageNumber} of ${fileName}:`, err);
       result =
         step.kind === 'read'
           ? { pageNumber, mapsFound: 0, roomsFound: 0, truncated: false, read: false }
-          : afterRoomCheck(scan.pageResults.find((r) => r.pageNumber === pageNumber)!, step.rooms);
+          : afterRoomCheck(scan.pageResults.find((r) => r.pageNumber === pageNumber)!, roomsToTry, []);
     }
 
     return NextResponse.json({ scan: await recordPageResult(supabase, id, scan, result) });

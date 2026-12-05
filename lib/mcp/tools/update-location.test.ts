@@ -17,6 +17,7 @@ vi.mock('./map-rooms', async () => {
   const { playMapOfPosition } = await import('@/lib/rag/map-links');
   return {
     ...mapRooms,
+    inPlayMatches: <T,>(_maps: unknown, matches: T[]) => matches,
     mapOfPosition: (maps: Parameters<typeof playMapOfPosition>[0], position: Parameters<typeof playMapOfPosition>[1] | null) =>
       (position ? playMapOfPosition(maps, position) : null) ?? undefined,
   };

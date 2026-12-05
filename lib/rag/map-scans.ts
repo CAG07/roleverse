@@ -94,14 +94,27 @@ export function nextStep(scan: Pick<MapScan, 'mapPages' | 'pageResults'>): MapSc
   return null;
 }
 
-/** A page's result after a batch of its rooms was checked. */
-export function afterRoomCheck(result: IndexMapPageResult, checked: RoomToCheck[]): IndexMapPageResult {
-  const done = new Set(checked.map((r) => `${r.mapLabel}|${r.roomKey}`));
-  const remaining = (result.roomsToCheck ?? []).filter((r) => !done.has(`${r.mapLabel}|${r.roomKey}`));
+/**
+ * A page's result after a batch of its rooms was tried: every tried room
+ * leaves the queue; those that were checked count as checked, the rest as
+ * left unchecked (they keep their first reading), so a failure shows.
+ */
+export function afterRoomCheck(
+  result: IndexMapPageResult,
+  tried: RoomToCheck[],
+  checked: RoomToCheck[]
+): IndexMapPageResult {
+  const key = (r: RoomToCheck) => `${r.mapLabel}|${r.roomKey}`;
+  const triedKeys = new Set(tried.map(key));
+  const checkedKeys = new Set(checked.map(key));
+  const remaining = (result.roomsToCheck ?? []).filter((r) => !triedKeys.has(key(r)));
+  const removed = (result.roomsToCheck ?? []).filter((r) => triedKeys.has(key(r)));
+  const succeeded = removed.filter((r) => checkedKeys.has(key(r))).length;
   return {
     ...result,
     roomsToCheck: remaining,
-    roomsChecked: (result.roomsChecked ?? 0) + ((result.roomsToCheck?.length ?? 0) - remaining.length),
+    roomsChecked: (result.roomsChecked ?? 0) + succeeded,
+    roomsUnchecked: (result.roomsUnchecked ?? 0) + (removed.length - succeeded),
   };
 }
 
@@ -221,21 +234,6 @@ export async function recordPageResult(
     .eq('file_name', scan.fileName);
   if (error) throw new Error(`Failed to save map scan progress: ${error.message}`);
   return updated;
-}
-
-/** Saves how this file's maps relate to same-named maps in other uploads. */
-export async function saveMapLinks(
-  supabase: SupabaseClient,
-  campaignId: string,
-  fileName: string,
-  mapLinks: MapLinks
-): Promise<void> {
-  const { error } = await supabase
-    .from('module_map_scans')
-    .update({ map_links: mapLinks, updated_at: new Date().toISOString() })
-    .eq('campaign_id', campaignId)
-    .eq('file_name', fileName);
-  if (error) throw new Error(`Failed to save the map choice: ${error.message}`);
 }
 
 export async function deleteMapScan(supabase: SupabaseClient, campaignId: string, fileName: string): Promise<void> {

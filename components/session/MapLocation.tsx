@@ -16,6 +16,7 @@ import {
   resolvePlayMaps,
   scannedMapFromMetadata,
   sourceWithRoom,
+  uploadedAtOf,
   type MapLinks,
   type PlayMap,
   type ScannedMap,
@@ -95,9 +96,13 @@ export default function MapLocation({ campaignId, refreshKey }: MapLocationProps
         if (typeof r.map_links === 'object' && r.map_links !== null) links[r.file_name] = r.map_links as MapLinks;
       }
       const scanned = ((overviewRows ?? []) as { metadata: Record<string, unknown> }[])
-        .map(({ metadata }) =>
-          scannedMapFromMetadata(metadata, uploadedAt.get(String(metadata.title)) ?? new Date(0).toISOString())
-        )
+        .map(({ metadata }) => {
+          const fileName = String(metadata.title);
+          return scannedMapFromMetadata(
+            metadata,
+            uploadedAtOf(fileName, uploadedAt.get(fileName) ?? new Date(0).toISOString())
+          );
+        })
         .filter((m): m is ScannedMap => m !== null);
       setMaps(resolvePlayMaps(scanned, links).playMaps);
 

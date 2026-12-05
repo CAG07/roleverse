@@ -55,6 +55,8 @@ export interface IndexMapPageResult {
   roomsToCheck?: RoomToCheck[];
   /** Rooms already checked one by one. */
   roomsChecked?: number;
+  /** Rooms whose check failed; they keep their first reading. */
+  roomsUnchecked?: number;
 }
 
 /** Removes this file's map chunks — every page, or just one page. */

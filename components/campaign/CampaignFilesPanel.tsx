@@ -12,7 +12,13 @@ import {
   isImageMapFile,
   mapNameFromFile,
 } from '@/lib/rag/module-file-types';
-import { resolvePlayMaps, scannedMapFromMetadata, type MapLinks, type ScannedMap } from '@/lib/rag/map-links';
+import {
+  resolvePlayMaps,
+  scannedMapFromMetadata,
+  uploadedAtOf,
+  type MapLinks,
+  type ScannedMap,
+} from '@/lib/rag/map-links';
 import MapLinkChoices, { type MapChoiceData } from './MapLinkChoices';
 import styles from './CampaignFilesPanel.module.css';
 
@@ -46,6 +52,7 @@ interface MapPageResult {
   /** Rooms still to check one by one, and how many have been. */
   roomsToCheck?: unknown[];
   roomsChecked?: number;
+  roomsUnchecked?: number;
 }
 
 /** Saved progress of one file's map reading (GET/POST .../modules/maps, lib/rag/map-scans.ts). */
@@ -74,6 +81,8 @@ function describeMapResults(results: MapPageResult[]): string {
   const checked = results.reduce((sum, r) => sum + (r.roomsChecked ?? 0), 0);
   const parts = [`${plural(maps, 'map')} read`];
   if (checked > 0) parts.push(`${plural(checked, 'room')} checked one by one`);
+  const unchecked = results.reduce((sum, r) => sum + (r.roomsUnchecked ?? 0), 0);
+  if (unchecked > 0) parts.push(`${plural(unchecked, 'room')} could not be checked and keep the first reading`);
   const unreadable = results.filter((r) => !r.read).map((r) => r.pageNumber);
   if (unreadable.length > 0) parts.push(`could not read page ${unreadable.join(', ')}`);
   const truncated = results.filter((r) => r.truncated).map((r) => r.pageNumber);
@@ -211,9 +220,13 @@ async function loadMapChoiceData(campaignId: string, scans: MapScan[]): Promise<
   const uploadedAt = new Map(scans.map((s) => [s.fileName, s.createdAt]));
   const links = Object.fromEntries(scans.map((s) => [s.fileName, s.mapLinks ?? {}]));
   const scanned = ((data ?? []) as { metadata: Record<string, unknown> }[])
-    .map(({ metadata }) =>
-      scannedMapFromMetadata(metadata, uploadedAt.get(String(metadata.title)) ?? new Date(0).toISOString())
-    )
+    .map(({ metadata }) => {
+      const fileName = String(metadata.title);
+      return scannedMapFromMetadata(
+        metadata,
+        uploadedAtOf(fileName, uploadedAt.get(fileName) ?? new Date(0).toISOString())
+      );
+    })
     .filter((m): m is ScannedMap => m !== null);
   return { scanned, links, conflicts: resolvePlayMaps(scanned, links).conflicts };
 }

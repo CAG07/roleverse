@@ -28,12 +28,13 @@ describe('nextStep', () => {
 });
 
 describe('afterRoomCheck', () => {
-  it('removes the checked rooms and counts them', () => {
+  it('takes tried rooms off the queue, counting failures apart from checks', () => {
     const page = { ...result(3), roomsToCheck: [room('1'), room('2'), room('3')], roomsChecked: 4 };
-    expect(afterRoomCheck(page, [room('1'), room('2')])).toEqual({
+    expect(afterRoomCheck(page, [room('1'), room('2')], [room('1')])).toEqual({
       ...page,
       roomsToCheck: [room('3')],
-      roomsChecked: 6,
+      roomsChecked: 5,
+      roomsUnchecked: 1,
     });
   });
 });

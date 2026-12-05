@@ -53,6 +53,43 @@ const MODE_LABELS: Record<MapLinkMode, string> = {
   separate: 'Keep as a separate map',
 };
 
+/** Attempts at a choice save before giving up, when other saves keep changing the row. */
+const SAVE_ATTEMPTS = 4;
+
+/**
+ * Saves one map's choice (or clears it with null) without touching the file's
+ * other choices: reads the current choices, changes only this map's key, and
+ * writes only if the row hasn't changed since it was read, trying again if it
+ * has (another tab saving, or the scan saving progress).
+ */
+async function saveMapLink(campaignId: string, fileName: string, key: string, link: MapLink | null): Promise<boolean> {
+  const supabase = createClient();
+  for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt++) {
+    const { data: row, error: readError } = await supabase
+      .from('module_map_scans')
+      .select('map_links, updated_at')
+      .eq('campaign_id', campaignId)
+      .eq('file_name', fileName)
+      .maybeSingle();
+    if (readError || !row) return false;
+    const current = (row.map_links ?? {}) as MapLinks;
+    const next: MapLinks = { ...current };
+    if (link) next[key] = link;
+    else delete next[key];
+    const { data: written, error: writeError } = await supabase
+      .from('module_map_scans')
+      // A new updated_at, so a save racing this one sees the row changed.
+      .update({ map_links: next, updated_at: new Date().toISOString() })
+      .eq('campaign_id', campaignId)
+      .eq('file_name', fileName)
+      .eq('updated_at', row.updated_at)
+      .select('file_name');
+    if (writeError) return false;
+    if ((written ?? []).length > 0) return true;
+  }
+  return false;
+}
+
 function describeLink(link: MapLink, otherFile: string | null): string {
   if (link.mode === 'separate') return `Kept as a separate map named “${link.name || 'unnamed'}”.`;
   if (!otherFile) return 'The map it was linked to is no longer uploaded, so it is used on its own.';
@@ -163,17 +200,9 @@ export default function MapLinkChoices({ campaignId, fileName, data, onChanged }
   const save = async (item: ChoiceItem, link: MapLink | null) => {
     setSaving(true);
     setError('');
-    const key = mapLinkKey(item.map.pageNumber, item.map.mapLabel);
-    const next: MapLinks = { ...(data.links[fileName] ?? {}) };
-    if (link) next[key] = link;
-    else delete next[key];
-    const { error: saveError } = await createClient()
-      .from('module_map_scans')
-      .update({ map_links: next, updated_at: new Date().toISOString() })
-      .eq('campaign_id', campaignId)
-      .eq('file_name', fileName);
+    const saved = await saveMapLink(campaignId, fileName, mapLinkKey(item.map.pageNumber, item.map.mapLabel), link);
     setSaving(false);
-    if (saveError) {
+    if (!saved) {
       setError('Could not save the choice. Please try again.');
       return;
     }

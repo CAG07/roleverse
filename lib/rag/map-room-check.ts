@@ -192,14 +192,18 @@ async function checkOneRoom(
 /**
  * Checks the given rooms on one page and replaces their map rows with the
  * checked readings. A room whose check fails keeps its first reading. Returns
- * how many rooms were rewritten.
+ * the rooms that were checked and saved.
+ *
+ * The new rows are saved before the old ones are removed, so a failed save
+ * leaves every first reading in place; if removing the old rows then fails,
+ * the new ones are taken out again.
  */
 export async function checkMapRooms(
   ctx: MapPageContext,
   pageNumber: number,
   rooms: RoomToCheck[]
-): Promise<number> {
-  if (rooms.length === 0) return 0;
+): Promise<RoomToCheck[]> {
+  if (rooms.length === 0) return [];
 
   const { data, error } = await ctx.supabase
     .from('campaign_embeddings')
@@ -215,46 +219,55 @@ export async function checkMapRooms(
   const image = await loadPageImage(ctx.supabase, mapImagePath(ctx.userId, ctx.campaignId, ctx.fileName, pageNumber));
   if (!image) {
     console.warn(`[map-room-check] Page ${pageNumber} of ${ctx.fileName} has no saved image; rooms left as read.`);
-    return 0;
+    return [];
   }
 
   const results = await Promise.all(
-    rooms.map(async ({ mapLabel, roomKey }) => {
-      const mapRows = rows.filter((r) => r.metadata.mapLabel === mapLabel);
-      const row = mapRows.find((r) => r.metadata.mapOverview !== true && r.metadata.roomKey === roomKey);
+    rooms.map(async (room) => {
+      const mapRows = rows.filter((r) => r.metadata.mapLabel === room.mapLabel);
+      const row = mapRows.find((r) => r.metadata.mapOverview !== true && r.metadata.roomKey === room.roomKey);
       if (!row) return null;
       const overview = mapRows.find((r) => r.metadata.mapOverview === true);
       try {
-        return await checkOneRoom(image, row, mapRows, toBox(overview?.metadata.legendBox));
+        const checked = await checkOneRoom(image, row, mapRows, toBox(overview?.metadata.legendBox));
+        return checked ? { room, checked } : null;
       } catch (err) {
-        console.warn(`[map-room-check] Could not check Room ${roomKey} on ${mapLabel}:`, err);
+        console.warn(`[map-room-check] Could not check Room ${room.roomKey} on ${room.mapLabel}:`, err);
         return null;
       }
     })
   );
-  const checked = results.filter((r): r is CheckResult => r !== null);
-  if (checked.length === 0) return 0;
+  const done = results.filter((r): r is { room: RoomToCheck; checked: CheckResult } => r !== null);
+  if (done.length === 0) return [];
 
-  const embeddings = await embedBatch(checked.map((c) => c.content));
+  const embeddings = await embedBatch(done.map((d) => d.checked.content));
+  const { data: inserted, error: insertError } = await ctx.supabase
+    .from('campaign_embeddings')
+    .insert(
+      done.map((d, i) => ({
+        campaign_id: ctx.campaignId,
+        user_id: ctx.userId,
+        game_system: ctx.gameSystem,
+        content: d.checked.content,
+        embedding: embeddings[i],
+        metadata: d.checked.metadata,
+        source_type: 'user_pdf' as const,
+      }))
+    )
+    .select('id');
+  if (insertError) throw new Error(`Failed to save checked rooms: ${insertError.message}`);
+
   const { error: deleteError } = await ctx.supabase
     .from('campaign_embeddings')
     .delete()
     .in(
       'id',
-      checked.map((c) => c.row.id)
+      done.map((d) => d.checked.row.id)
     );
-  if (deleteError) throw new Error(`Failed to replace checked rooms: ${deleteError.message}`);
-  const { error: insertError } = await ctx.supabase.from('campaign_embeddings').insert(
-    checked.map((c, i) => ({
-      campaign_id: ctx.campaignId,
-      user_id: ctx.userId,
-      game_system: ctx.gameSystem,
-      content: c.content,
-      embedding: embeddings[i],
-      metadata: c.metadata,
-      source_type: 'user_pdf' as const,
-    }))
-  );
-  if (insertError) throw new Error(`Failed to save checked rooms: ${insertError.message}`);
-  return checked.length;
+  if (deleteError) {
+    const newIds = ((inserted ?? []) as { id: string }[]).map((r) => r.id);
+    if (newIds.length > 0) await ctx.supabase.from('campaign_embeddings').delete().in('id', newIds);
+    throw new Error(`Failed to replace checked rooms: ${deleteError.message}`);
+  }
+  return done.map((d) => d.room);
 }

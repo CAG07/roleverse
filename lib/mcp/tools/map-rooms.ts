@@ -16,11 +16,13 @@
 import { createClient } from '@/lib/supabase/server';
 import { loadMapView, mapImagePath, type MapBox, type MapPoint, type MapView } from '@/lib/rag/map-images';
 import {
+  isMapRowInPlay,
   normalizeMapLabel,
   normalizeRoomKey,
   playMapOfPosition,
   resolvePlayMaps,
   scannedMapFromMetadata,
+  uploadedAtOf,
   type MapLinks,
   type PlayMap,
   type ScannedMap,
@@ -170,14 +172,26 @@ export async function listCampaignMaps(campaignId: string): Promise<CampaignMap[
   ]);
   if (error || !data) return [];
   const scanned = (data as MapRow[])
-    .map((row) =>
-      scannedMapFromMetadata(row.metadata, scans.uploadedAt.get(String(row.metadata.title)) ?? new Date(0).toISOString())
-    )
+    .map((row) => {
+      const fileName = String(row.metadata.title);
+      // Upload time from the storage name; the first scan time only as a fallback.
+      const fallback = scans.uploadedAt.get(fileName) ?? new Date(0).toISOString();
+      return scannedMapFromMetadata(row.metadata, uploadedAtOf(fileName, fallback));
+    })
     .filter((m): m is ScannedMap => m !== null);
   return resolvePlayMaps(scanned, scans.links).playMaps.map((map) => {
     const original = map.sources[map.sources.length - 1];
     return { ...map, fileName: original.fileName, pageNumber: original.pageNumber };
   });
+}
+
+/**
+ * Keeps only search matches that are part of the maps in play: map rows from
+ * a replaced map, or a room a newer sheet of the same map redraws, are left
+ * out. Non-map matches pass through.
+ */
+export function inPlayMatches<T extends { metadata: Record<string, unknown> }>(maps: CampaignMap[], matches: T[]): T[] {
+  return matches.filter((m) => m.metadata?.category !== 'map_layout' || isMapRowInPlay(maps, m.metadata));
 }
 
 /** The play map a saved position is on, or undefined. */
@@ -425,6 +439,8 @@ export async function regionMapView(
 }
 
 export interface MapContext {
+  /** The maps in play this turn. */
+  maps: CampaignMap[];
   knownMaps: string;
   currentPosition: string;
   /** The map around the party's room, shown to the Game Master with the player's message. */
@@ -437,7 +453,7 @@ export interface MapContext {
  * a view of the map around it. Empty for a campaign with no maps.
  */
 export async function fetchMapContext(campaignId: string, userId: string): Promise<MapContext> {
-  const empty: MapContext = { knownMaps: '', currentPosition: '', currentView: null };
+  const empty: MapContext = { maps: [], knownMaps: '', currentPosition: '', currentView: null };
   try {
     const maps = await listCampaignMaps(campaignId);
     if (maps.length === 0) return empty;
@@ -451,6 +467,7 @@ export async function fetchMapContext(campaignId: string, userId: string): Promi
     const view = found ? await roomMapView(userId, campaignId, found.room) : null;
 
     return {
+      maps,
       knownMaps: formatKnownMaps(maps),
       currentPosition: found ? formatPosition(found.room, found.neighbors, position?.beside === true, position?.spot) : '',
       currentView:

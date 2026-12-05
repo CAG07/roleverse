@@ -7,13 +7,13 @@
 //   features only when the campaign description or an upload says it may; no
 //   special wording such as "house rules" is needed, so the search is by
 //   meaning, with a fixed question embedded once per server process.
-// - fetchUploadDates: when each upload was added, so excerpts can be dated and
-//   the newer of two disagreeing uploads wins for the place they disagree on.
+// - uploadDateOf: when an upload was added (from its storage name), so
+//   excerpts can be dated and the newer of two disagreeing uploads wins for
+//   the place they disagree on.
 
 import { embedText } from '@/lib/rag/embed';
-import { searchCampaignPriorityContent } from '@/lib/rag/search-campaign-priority';
-import { MODULE_BUCKET } from '@/lib/campaigns/module-file-access';
-import { createClient } from '@/lib/supabase/server';
+import { uploadedAtOf } from '@/lib/rag/map-links';
+import { searchCampaignPriorityContent, type CampaignPriorityMatch } from '@/lib/rag/search-campaign-priority';
 
 const MAP_CHANGE_QUESTION =
   'The Game Master may add new rooms, doors, passages, stairs or features to the module and its maps, ' +
@@ -37,9 +37,10 @@ function mapChangeQuestionEmbedding(): Promise<number[]> {
 
 /**
  * Uploaded text (not map readings) that most closely speaks to changing the
- * module's maps, if any is close enough. Empty on any failure.
+ * module's maps, if any is close enough, with its upload details kept for
+ * dating. Empty on any failure.
  */
-export async function fetchMapChangeNotes(campaignId: string): Promise<string[]> {
+export async function fetchMapChangeNotes(campaignId: string): Promise<CampaignPriorityMatch[]> {
   try {
     const matches = await searchCampaignPriorityContent(MAP_CHANGE_QUESTION, {
       campaignId,
@@ -50,27 +51,16 @@ export async function fetchMapChangeNotes(campaignId: string): Promise<string[]>
     });
     return matches
       .filter((m) => m.metadata?.category !== 'map_layout')
-      .slice(0, MAP_CHANGE_MAX_NOTES)
-      .map((m) => m.content);
+      .slice(0, MAP_CHANGE_MAX_NOTES);
   } catch (err) {
     console.warn('[module-canon] Could not look for map change notes:', err);
     return [];
   }
 }
 
-/** Each upload's storage name → when it was added (ISO), for this campaign. Empty on failure. */
-export async function fetchUploadDates(userId: string, campaignId: string): Promise<Map<string, string>> {
-  try {
-    const supabase = await createClient();
-    const { data } = await supabase.storage.from(MODULE_BUCKET).list(`${userId}/${campaignId}`, { limit: 1000 });
-    return new Map(
-      (data ?? [])
-        .filter((f) => f.id !== null && typeof f.created_at === 'string')
-        .map((f) => [f.name, f.created_at as string])
-    );
-  } catch {
-    return new Map();
-  }
+/** When an upload was added (ISO), from its storage name; null when the name has no upload time. */
+export function uploadDateOf(fileName: string): string | null {
+  return uploadedAtOf(fileName, '') || null;
 }
 
 /** "Dec 5, 2026" */

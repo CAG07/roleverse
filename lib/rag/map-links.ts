@@ -49,7 +49,7 @@ export function mapLinkKey(pageNumber: number, mapLabel: string): string {
 export interface ScannedMap extends MapRef {
   roomKeys: string[];
   legendBox: MapBox | null;
-  /** When its file was first scanned (uploads are compared in this order). */
+  /** When its file was uploaded (uploads are compared in this order); see uploadedAtOf. */
   uploadedAt: string;
 }
 
@@ -63,6 +63,8 @@ export interface PlayMap {
   mapLabel: string;
   roomKeys: string[];
   sources: PlayMapSource[];
+  /** Scanned maps this one replaces by the owner's choice (hidden in play). */
+  replaces: MapRef[];
 }
 
 export interface MapConflict {
@@ -98,6 +100,18 @@ export function normalizeRoomKey(key: string): string {
 /** A storage name without its upload time prefix, for showing to people. */
 export function displayFileName(fileName: string): string {
   return fileName.replace(/^\d+-/, '');
+}
+
+/**
+ * When a file was uploaded: the upload time the panel puts at the front of
+ * every storage name ("1733400000000-module.pdf"), or the fallback (the
+ * file's first map scan) for a name without one.
+ */
+export function uploadedAtOf(fileName: string, fallback: string): string {
+  const match = fileName.match(/^(\d{10,})-/);
+  if (!match) return fallback;
+  const time = new Date(Number(match[1]));
+  return Number.isNaN(time.getTime()) ? fallback : time.toISOString();
 }
 
 function refId(ref: MapRef): string {
@@ -201,18 +215,24 @@ export function resolvePlayMaps(
   }));
 
   // Same name still clashing: the oldest keeps the name, later ones get their
-  // file name added, and an unchosen clash is reported.
+  // file name added (and a number, if that is taken too), and an unchosen
+  // clash is reported. Every map in play ends up with its own name.
   const conflicts: MapConflict[] = [];
-  const firstByName = new Map<string, Group>();
+  const holderOf = new Map<string, Group>(); // name in play → the map holding it
+  const freeName = (base: string): string => {
+    let name = base;
+    for (let n = 2; holderOf.has(normalizeMapLabel(name)); n++) name = `${base} ${n}`;
+    return name;
+  };
   for (const group of [...grouped].sort((a, b) => byUpload(a.members[0], b.members[0]))) {
-    const name = normalizeMapLabel(group.label);
-    const first = firstByName.get(name);
+    const first = holderOf.get(normalizeMapLabel(group.label));
     if (!first) {
-      firstByName.set(name, group);
+      holderOf.set(normalizeMapLabel(group.label), group);
       continue;
     }
     const newest = group.members[group.members.length - 1];
-    const interimLabel = `${group.label} (${displayFileName(newest.fileName)})`;
+    const interimLabel = freeName(`${group.label} (${displayFileName(newest.fileName)})`);
+    holderOf.set(normalizeMapLabel(interimLabel), group);
     if (!linked.has(group.rootId)) {
       const older = first.members[0];
       const newer = byId.get(group.rootId)!;
@@ -241,9 +261,22 @@ export function resolvePlayMaps(
         }
       }
     }
+    // Every map this group's members replaced, along a chain of replacements.
+    const replaces: MapRef[] = [];
+    const pending = group.members.map(refId);
+    const seenReplaced = new Set<string>();
+    while (pending.length > 0) {
+      const was = replaced.get(pending.pop()!);
+      if (!was || seenReplaced.has(was)) continue;
+      seenReplaced.add(was);
+      const m = byId.get(was)!;
+      replaces.push({ fileName: m.fileName, pageNumber: m.pageNumber, mapLabel: m.mapLabel });
+      pending.push(was);
+    }
     return {
       mapLabel: group.label,
       roomKeys,
+      replaces,
       sources: [...group.members].reverse().map((m) => ({
         fileName: m.fileName,
         pageNumber: m.pageNumber,
@@ -270,23 +303,39 @@ export function sourceWithRoom(map: PlayMap, roomKey: string): PlayMapSource | n
 
 /**
  * The play map a saved position is on: the map holding the exact scanned map
- * it was saved on, or failing that (its upload was replaced) a map with the
- * saved name.
+ * it was saved on, or the map that replaced it by the owner's choice. Null
+ * when that scanned map is gone (its upload was deleted): the party is not
+ * moved onto some other map that happens to share the name.
  */
 export function playMapOfPosition(
   maps: PlayMap[],
   position: { fileName: string; pageNumber: number; mapLabel: string; sourceLabel?: string }
 ): PlayMap | null {
-  const sourceLabel = position.sourceLabel ?? position.mapLabel;
+  const saved: MapRef = {
+    fileName: position.fileName,
+    pageNumber: position.pageNumber,
+    mapLabel: position.sourceLabel ?? position.mapLabel,
+  };
   return (
-    maps.find((m) =>
-      m.sources.some(
-        (s) => s.fileName === position.fileName && s.pageNumber === position.pageNumber && s.mapLabel === sourceLabel
-      )
-    ) ??
-    maps.find((m) => m.mapLabel === position.mapLabel) ??
+    maps.find((m) => m.sources.some((s) => sameMap(s, saved))) ??
+    maps.find((m) => m.replaces.some((r) => sameMap(r, saved))) ??
     null
   );
+}
+
+/**
+ * Whether a map row from search (a map overview or a room) is part of a map
+ * in play: its scanned map wasn't replaced, and for a room, no newer sheet of
+ * the same map has that room number.
+ */
+export function isMapRowInPlay(maps: PlayMap[], metadata: Record<string, unknown>): boolean {
+  if (typeof metadata.title !== 'string' || typeof metadata.mapLabel !== 'string') return false;
+  const row: MapRef = { fileName: metadata.title, pageNumber: Number(metadata.pageNumber), mapLabel: metadata.mapLabel };
+  const map = maps.find((m) => m.sources.some((s) => sameMap(s, row)));
+  if (!map) return false;
+  if (typeof metadata.roomKey !== 'string') return true;
+  const winner = sourceWithRoom(map, metadata.roomKey);
+  return winner === null || sameMap(winner, row);
 }
 
 function toBox(value: unknown): MapBox | null {

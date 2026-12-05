@@ -2,11 +2,13 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  isMapRowInPlay,
   mapLinkKey,
   playMapOfPosition,
   resolvePlayMaps,
   sourceWithRoom,
   suggestLink,
+  uploadedAtOf,
   type MapLinks,
   type ScannedMap,
 } from './map-links';
@@ -129,5 +131,59 @@ describe('playMapOfPosition', () => {
     const { playMaps } = resolvePlayMaps([entrance, redraw], links);
     const position = { fileName: entrance.fileName, pageNumber: 35, mapLabel: 'Entrance Level (EL)' };
     expect(playMapOfPosition(playMaps, position)?.sources[0].fileName).toBe(redraw.fileName);
+  });
+});
+
+describe('map names and upload order', () => {
+  it('gives every same-named upload its own name, even uploads of the same file name', () => {
+    const level = (stamp: string, at: string) => map(`${stamp}-Level.png`, 'Level', ['1'], at);
+    const { playMaps } = resolvePlayMaps(
+      [
+        level('1000000000001', '2026-12-01T00:00:00Z'),
+        level('1000000000002', '2026-12-02T00:00:00Z'),
+        level('1000000000003', '2026-12-03T00:00:00Z'),
+      ],
+      {}
+    );
+    expect(playMaps.map((m) => m.mapLabel)).toEqual(['Level', 'Level (Level.png)', 'Level (Level.png) 2']);
+  });
+
+  it('reads the upload time from the storage name', () => {
+    expect(uploadedAtOf('1733400000000-module.pdf', 'fallback')).toBe(new Date(1733400000000).toISOString());
+    expect(uploadedAtOf('module.pdf', 'fallback')).toBe('fallback');
+  });
+});
+
+describe('deleted uploads and stale rows', () => {
+  it("doesn't move the party onto another same-named map when its own upload is deleted", () => {
+    const { playMaps } = resolvePlayMaps([extraWing], {});
+    const position = { fileName: entrance.fileName, pageNumber: 35, mapLabel: 'Entrance Level (EL)' };
+    expect(playMaps[0].mapLabel).toBe('Entrance Level (EL)');
+    expect(playMapOfPosition(playMaps, position)).toBeNull();
+  });
+
+  it("leaves out rows of a replaced map, and a room a newer sheet redraws", () => {
+    const replaceLinks: Record<string, MapLinks> = {
+      [redraw.fileName]: { [mapLinkKey(1, redraw.mapLabel)]: { mode: 'replace', target } },
+    };
+    const replacedMaps = resolvePlayMaps([entrance, redraw], replaceLinks).playMaps;
+    const row = (m: ScannedMap, roomKey?: string) => ({
+      title: m.fileName,
+      pageNumber: m.pageNumber,
+      mapLabel: m.mapLabel,
+      ...(roomKey ? { roomKey } : {}),
+    });
+    expect(isMapRowInPlay(replacedMaps, row(entrance, '14'))).toBe(false);
+    expect(isMapRowInPlay(replacedMaps, row(redraw, '14'))).toBe(true);
+
+    const overlap = map('400-Entrance_Level.png', 'Entrance Level (EL)', ['14', '50'], '2026-12-07T00:00:00Z');
+    const addLinks: Record<string, MapLinks> = {
+      [overlap.fileName]: { [mapLinkKey(1, overlap.mapLabel)]: { mode: 'add', target } },
+    };
+    const addedMaps = resolvePlayMaps([entrance, overlap], addLinks).playMaps;
+    expect(isMapRowInPlay(addedMaps, row(entrance, '14'))).toBe(false);
+    expect(isMapRowInPlay(addedMaps, row(overlap, '14'))).toBe(true);
+    expect(isMapRowInPlay(addedMaps, row(entrance, '19'))).toBe(true);
+    expect(isMapRowInPlay(addedMaps, row(entrance))).toBe(true);
   });
 });
