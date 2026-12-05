@@ -1,7 +1,16 @@
 // lib/mcp/agents/effort.test.ts
 import { describe, expect, it } from 'vitest';
 
-import { effortFromEnv } from './effort';
+import { agentOutputConfig, effortFromEnv, gameMasterOutputConfig } from './effort';
+
+describe('agent effort defaults', () => {
+  it('keeps the Game Master at medium for map reading, and the other agents at low', () => {
+    delete process.env.ANTHROPIC_GM_EFFORT;
+    delete process.env.ANTHROPIC_AGENT_EFFORT;
+    expect(gameMasterOutputConfig()).toEqual({ effort: 'medium' });
+    expect(agentOutputConfig()).toEqual({ effort: 'low' });
+  });
+});
 
 describe('effortFromEnv', () => {
   it('defaults to low, for a quick first word', () => {

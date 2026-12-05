@@ -5,10 +5,11 @@
 // the earlier Sonnet 4.5 (no thinking) started within a second or two. Low
 // effort keeps thinking short and skips it on simple turns.
 //
-// Low by default. A Vercel environment setting raises it without a code
-// change if replies get careless: ANTHROPIC_GM_EFFORT for the Game Master,
-// ANTHROPIC_AGENT_EFFORT for the Rules Arbiter, Lore Keeper and Oracle
-// (low, medium or high).
+// The Game Master stays at medium: it reads the printed map every turn, and
+// directions and exits are worth the thinking. The Rules Arbiter, Lore Keeper
+// and Oracle don't read maps and run at low. Vercel settings change either
+// without a code change: ANTHROPIC_GM_EFFORT for the Game Master,
+// ANTHROPIC_AGENT_EFFORT for the others (low, medium or high).
 
 export type AgentEffort = 'low' | 'medium' | 'high';
 
@@ -20,9 +21,9 @@ export function effortFromEnv(value: string | undefined, fallback: AgentEffort =
   return EFFORTS.includes(effort as AgentEffort) ? (effort as AgentEffort) : fallback;
 }
 
-/** output_config for the Game Master's calls. */
+/** output_config for the Game Master's calls: medium unless ANTHROPIC_GM_EFFORT says otherwise. */
 export function gameMasterOutputConfig(): { effort: AgentEffort } {
-  return { effort: effortFromEnv(process.env.ANTHROPIC_GM_EFFORT) };
+  return { effort: effortFromEnv(process.env.ANTHROPIC_GM_EFFORT, 'medium') };
 }
 
 /** output_config for the Rules Arbiter, Lore Keeper and Oracle. */

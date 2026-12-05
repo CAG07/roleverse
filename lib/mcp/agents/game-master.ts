@@ -57,9 +57,9 @@ const MODEL = getRequiredModel();
 /** Output limit, thinking included: current models think before answering
  * (tracing a route on a map, for example), and that thinking counts here. */
 const MAX_TOKENS = 16_000;
-/** How much the Game Master thinks before replying: low by default, for a
- * quick first word (see effort.ts; ANTHROPIC_GM_EFFORT raises it). The map
- * picture, legend and the room's own module entry carry the map detail. */
+/** How much the Game Master thinks before replying: medium by default, since
+ * it reads the printed map every turn (see effort.ts; ANTHROPIC_GM_EFFORT
+ * changes it). */
 const OUTPUT_CONFIG = gameMasterOutputConfig();
 /** Most tool rounds in one reply. Each round resends the whole request (map
  * pictures included), so a model that keeps calling tools can't run up cost;
