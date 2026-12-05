@@ -454,8 +454,7 @@ function cacheKey(campaignId: string, room: MapRoomRecord): string {
 }
 
 /**
- * The module's keyed entry for a mapped room, null when the module has none,
- * or undefined when the lookup failed (try again on a later turn).
+ * The module's keyed entry for a mapped room, or null when none is found.
  * levelLabels: the names of all the campaign's maps, so the module's section
  * headings for other levels can be recognised. Never throws: a failed lookup
  * just leaves the entry out for that turn.
@@ -464,13 +463,13 @@ export async function findRoomKeyText(
   campaignId: string,
   room: MapRoomRecord,
   levelLabels: string[] = []
-): Promise<string | null | undefined> {
+): Promise<string | null> {
   const key = cacheKey(campaignId, room);
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.entry;
 
   const entry = await lookUpRoomKeyText(campaignId, room, levelLabels);
-  if (entry === undefined) return undefined; // the lookup failed: not cached
+  if (entry === undefined) return null; // the lookup failed: try again next turn
   cache.delete(key);
   if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value!);
   cache.set(key, { entry, at: Date.now() });
