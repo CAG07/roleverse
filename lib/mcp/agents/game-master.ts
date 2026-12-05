@@ -26,6 +26,7 @@ import {
 } from '../tools/map-rooms';
 import { fetchMapChangeNotes, formatUploadDate, uploadDateOf } from '../tools/module-canon';
 import { createLabelStripper } from '@/lib/sessions/agent-label';
+import { gameMasterOutputConfig } from './effort';
 import { displayFileName } from '@/lib/rag/map-links';
 import type { MapView } from '@/lib/rag/map-images';
 import type { UpdateLocationInput } from '../tools/update-location';
@@ -56,10 +57,10 @@ const MODEL = getRequiredModel();
 /** Output limit, thinking included: current models think before answering
  * (tracing a route on a map, for example), and that thinking counts here. */
 const MAX_TOKENS = 16_000;
-/** Medium effort: enough thinking to read a map and keep directions right,
- * at about half the thinking tokens of high effort. Every turn is billed to
- * the app's one API key, so this is the main lever on running cost. */
-const OUTPUT_CONFIG = { effort: 'medium' } as const;
+/** How much the Game Master thinks before replying: low by default, for a
+ * quick first word (see effort.ts; ANTHROPIC_GM_EFFORT raises it). The map
+ * picture, legend and the room's own module entry carry the map detail. */
+const OUTPUT_CONFIG = gameMasterOutputConfig();
 /** Most tool rounds in one reply. Each round resends the whole request (map
  * pictures included), so a model that keeps calling tools can't run up cost;
  * after this many, the next call may not use tools and must answer. */

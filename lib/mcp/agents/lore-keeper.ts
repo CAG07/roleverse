@@ -12,6 +12,7 @@ import { tailExcerpt, type TranscriptEntryLike } from '@/lib/sessions/transcript
 import { SESSION_LOG_SOURCE } from '@/lib/sessions/index-session-log';
 import { searchCampaignPriorityContent } from '@/lib/rag/search-campaign-priority';
 import { getMultiAgentContextSection } from './multi-agent-context';
+import { agentOutputConfig } from './effort';
 
 import type { AgentMessage, AgentResponse, AgentStreamResult, MCPContext } from '../types';
 
@@ -323,6 +324,7 @@ export async function* streamLoreKeeperAgent(
   const stream = client.messages.stream({
     model: MODEL,
     max_tokens: MAX_TOKENS,
+    output_config: agentOutputConfig(),
     system: systemPrompt,
     messages,
   });
@@ -376,6 +378,7 @@ export async function runLoreKeeperAgent(
   const response = await client.messages.create({
     model: MODEL,
     max_tokens: MAX_TOKENS,
+    output_config: agentOutputConfig(),
     system: systemPrompt,
     messages,
   });
