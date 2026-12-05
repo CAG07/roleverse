@@ -19,6 +19,7 @@
 // retrieval side needs to change.
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import './pdf-polyfills';
 import { getDocumentProxy, extractText } from 'unpdf';
 import { chunkText } from './chunk';
 import { embedBatch } from './embed';

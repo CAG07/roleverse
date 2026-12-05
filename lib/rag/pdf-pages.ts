@@ -14,6 +14,7 @@
 // map's numbers. Every page is now shown to Claude as a small thumbnail
 // instead, and Claude decides which pages are maps (classifyMapPages).
 
+import './pdf-polyfills';
 import { getDocumentProxy, renderPageAsImage } from 'unpdf';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { UserFacingError } from '@/lib/security/client-error';
