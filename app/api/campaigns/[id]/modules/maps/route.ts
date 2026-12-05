@@ -1,26 +1,31 @@
 // app/api/campaigns/[id]/modules/maps/route.ts
-// Map reading for uploaded module PDFs, run after a file's text is indexed
+// Map reading for uploaded module PDFs and map images, run after a file's text is indexed
 // (../ingest/route.ts). Split into small requests so no single one has to
 // read every map, with progress saved in public.module_map_scans so an
 // interrupted scan resumes the next time the campaign is opened:
 // GET                — every map scan in this campaign (status and results).
 // PUT  { fileName }  — start (or restart, for "Re-scan maps") a scan: find
 //                      which pages hold maps.
-// POST { fileName }  — read the scan's next unread map page and save its rooms.
+// POST { fileName }  — the scan's next step: read the next unread map page and
+//                      save its rooms, or check the next few of a read page's
+//                      rooms one by one (lib/rag/map-room-check.ts).
 // PUT and POST return 409 { busy: true } while another request is working on
 // the same scan (a second tab, or a page still finishing after a reload).
 
 import { NextRequest, NextResponse } from 'next/server';
 
 import { findMapPages, indexMapPage, type MapPageContext } from '@/lib/rag/index-map-pages';
+import { checkMapRooms } from '@/lib/rag/map-room-check';
 import {
+  afterRoomCheck,
   claimNewScan,
   claimReadingScan,
   finishFindingPages,
   listMapScans,
-  nextUnreadPage,
+  nextStep,
   recordPageResult,
 } from '@/lib/rag/map-scans';
+import { hasMapsToRead } from '@/lib/rag/module-file-types';
 import { authAndCampaign, downloadModuleFile } from '@/lib/campaigns/module-file-access';
 import { consumeAiQuota, isAiQuotaExhausted, quotaExceededMessage, quotaExceededResponse } from '@/lib/usage/quota';
 import { clientErrorMessage } from '@/lib/security/client-error';
@@ -44,8 +49,8 @@ async function readPdfFileName(request: NextRequest): Promise<string | NextRespo
   if (!body.fileName) {
     return NextResponse.json({ error: 'Missing required field: fileName' }, { status: 400 });
   }
-  if (!body.fileName.toLowerCase().endsWith('.pdf')) {
-    return NextResponse.json({ error: 'Only PDF files contain maps.' }, { status: 400 });
+  if (!hasMapsToRead(body.fileName)) {
+    return NextResponse.json({ error: 'Only PDF files and map images contain maps.' }, { status: 400 });
   }
   return body.fileName;
 }
@@ -131,43 +136,66 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     const scan = await claimReadingScan(supabase, id, fileName);
     if (!scan) return NextResponse.json(BUSY, { status: 409 });
 
-    const pageNumber = nextUnreadPage(scan);
-    if (pageNumber === null) {
+    const step = nextStep(scan);
+    if (step === null) {
       return NextResponse.json({ scan: await recordPageResult(supabase, id, scan, null) });
     }
+    const pageNumber = step.pageNumber;
 
-    // Per-user daily cap: each POST reads one map page with one vision call.
-    // Consumed only once this request holds the claim and has a page to read,
-    // so a busy (409) or finished scan spends nothing. When refused, the
-    // claim is released with no result recorded, leaving the scan's progress
-    // as it was. Fails open on RPC error; see lib/usage/quota.ts.
-    if (!(await consumeAiQuota(supabase, 'map_page_read')).allowed) {
+    // Per-user daily cap: reading a page is one vision call and consumes one
+    // unit. Checking that page's rooms afterwards doesn't consume more: it is
+    // bounded by the page's room count. Consumed only once this request holds
+    // the claim and has a page to read, so a busy (409) or finished scan
+    // spends nothing. When refused, the claim is released with no result
+    // recorded, leaving the scan's progress as it was. Fails open on RPC
+    // error; see lib/usage/quota.ts.
+    if (step.kind === 'read' && !(await consumeAiQuota(supabase, 'map_page_read')).allowed) {
       await recordPageResult(supabase, id, scan, null);
       return quotaExceededResponse('map_page_read');
     }
 
     // A page that throws (download, embedding, or save failure) is recorded as
-    // unreadable, so the scan moves on instead of retrying it forever.
+    // unreadable, so the scan moves on instead of retrying it forever. A room
+    // check that throws leaves those rooms as first read and moves on too.
     let result;
     try {
-      const file = await downloadModuleFile(supabase, user.id, id, fileName);
-      if (file.error !== null) throw new Error(file.error);
+      // Room checks work from the saved page image, not the uploaded file.
+      let fileBuffer: MapPageContext['fileBuffer'] = Buffer.alloc(0);
+      if (step.kind === 'read') {
+        const file = await downloadModuleFile(supabase, user.id, id, fileName);
+        if (file.error !== null) throw new Error(file.error);
+        fileBuffer = file.buffer;
+      }
       const ctx: MapPageContext = {
         supabase,
         campaignId: id,
         userId: user.id,
         gameSystem: access.gameSystem,
         fileName,
-        fileBuffer: file.buffer,
+        fileBuffer,
       };
       const startedAt = Date.now();
-      result = await indexMapPage(ctx, pageNumber);
-      // Watch how long one page read takes; very long reads risk proxy and
-      // serverless timeouts (maxDuration above).
-      console.info(`[maps] Read page ${pageNumber} of ${fileName} in ${Date.now() - startedAt}ms`);
+      if (step.kind === 'read') {
+        result = await indexMapPage(ctx, pageNumber);
+        // Watch how long one page read takes; very long reads risk proxy and
+        // serverless timeouts (maxDuration above).
+        console.info(`[maps] Read page ${pageNumber} of ${fileName} in ${Date.now() - startedAt}ms`);
+      } else {
+        const checked = await checkMapRooms(ctx, pageNumber, step.rooms).catch((err) => {
+          console.warn(`[maps] Room check failed on page ${pageNumber} of ${fileName}:`, err);
+          return 0;
+        });
+        console.info(
+          `[maps] Checked ${checked} of ${step.rooms.length} rooms on page ${pageNumber} of ${fileName} in ${Date.now() - startedAt}ms`
+        );
+        result = afterRoomCheck(scan.pageResults.find((r) => r.pageNumber === pageNumber)!, step.rooms);
+      }
     } catch (err) {
-      console.warn(`[maps] Failed to read map page ${pageNumber} of ${fileName}:`, err);
-      result = { pageNumber, mapsFound: 0, roomsFound: 0, truncated: false, read: false };
+      console.warn(`[maps] Failed on map page ${pageNumber} of ${fileName}:`, err);
+      result =
+        step.kind === 'read'
+          ? { pageNumber, mapsFound: 0, roomsFound: 0, truncated: false, read: false }
+          : afterRoomCheck(scan.pageResults.find((r) => r.pageNumber === pageNumber)!, step.rooms);
     }
 
     return NextResponse.json({ scan: await recordPageResult(supabase, id, scan, result) });

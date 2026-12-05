@@ -23,6 +23,8 @@ export interface SearchCampaignPriorityOptions {
   sourceTypes: string[];
   minSimilarity?: number;
   matchCount?: number;
+  /** The query's embedding, when the caller already has it (skips embedding the query). */
+  queryEmbedding?: number[];
 }
 
 export async function searchCampaignPriorityContent(
@@ -33,7 +35,7 @@ export async function searchCampaignPriorityContent(
 
   let queryEmbedding: number[];
   try {
-    queryEmbedding = await embedText(query);
+    queryEmbedding = options.queryEmbedding ?? (await embedText(query));
   } catch {
     return [];
   }

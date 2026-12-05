@@ -43,6 +43,22 @@ export default function CampaignsGuide() {
         works for house-rule documents: upload one and it gets the same treatment as a module.
       </p>
       <p>
+        Everything you upload is treated as part of the module, including extra levels or rooms
+        you add. Maps in a PDF are found and read automatically, room by room. You can also
+        upload a map as an image (PNG, JPG, or GIF): you&apos;ll be asked for a map name, such as
+        &quot;Level 4 Tower Top&quot;, which is how the Game Master will refer to it. Which level
+        is above or below another is read from the stairs and markers printed on the maps; to
+        spell it out, add a sentence such as &quot;Level 4 is reached by the stairs in Room 22 of
+        Level 3&quot; to the campaign&apos;s Module &amp; Campaign Info or to a text upload.
+      </p>
+      <p>
+        If a new map has the same name as one already uploaded, the files panel asks whether it
+        adds to that map, replaces it, or is a separate map. Nothing changes until you choose, and
+        you can change the choice later. When two uploads disagree about the same place, the newer
+        one wins. The Game Master describes mapped areas exactly as your uploads show them, and
+        only adds new rooms, doors or passages if your campaign info or an upload says it may.
+      </p>
+      <p>
         Each campaign has 100MB of upload room in total. A newly uploaded file takes a short
         moment to finish being read in before the Game Master can use it — you&apos;ll see its
         status change once it&apos;s ready.

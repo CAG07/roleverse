@@ -1,19 +1,40 @@
 // lib/rag/map-scans.test.ts
 import { describe, expect, it } from 'vitest';
 
-import { CLAIM_TIMEOUT_MS, nextUnreadPage, toMapScan } from './map-scans';
+import { CLAIM_TIMEOUT_MS, afterRoomCheck, nextStep, toMapScan } from './map-scans';
 
 const result = (pageNumber: number) => ({ pageNumber, mapsFound: 1, roomsFound: 10, truncated: false, read: true });
+const room = (roomKey: string) => ({ mapLabel: 'Entrance Level (EL)', roomKey });
 
-describe('nextUnreadPage', () => {
-  it('returns the first map page without a result', () => {
-    expect(nextUnreadPage({ mapPages: [3, 18, 30], pageResults: [result(3)] })).toBe(18);
+describe('nextStep', () => {
+  it('reads the first map page without a result', () => {
+    expect(nextStep({ mapPages: [3, 18, 30], pageResults: [result(3)] })).toEqual({ kind: 'read', pageNumber: 18 });
   });
 
-  it('is null once every map page has a result, unreadable pages included', () => {
+  it("checks a read page's rooms before reading the next page, a batch at a time", () => {
+    const rooms = ['1', '2', '3', '4', '5', '6', '7', '8'].map(room);
+    const step = nextStep({ mapPages: [3, 18], pageResults: [{ ...result(3), roomsToCheck: rooms, roomsChecked: 0 }] });
+    expect(step).toEqual({ kind: 'check', pageNumber: 3, rooms: rooms.slice(0, 6) });
+  });
+
+  it('is null once every page is read and every room checked, unreadable pages included', () => {
     expect(
-      nextUnreadPage({ mapPages: [3, 18], pageResults: [result(3), { ...result(18), read: false }] })
+      nextStep({
+        mapPages: [3, 18],
+        pageResults: [{ ...result(3), roomsToCheck: [], roomsChecked: 10 }, { ...result(18), read: false }],
+      })
     ).toBeNull();
+  });
+});
+
+describe('afterRoomCheck', () => {
+  it('removes the checked rooms and counts them', () => {
+    const page = { ...result(3), roomsToCheck: [room('1'), room('2'), room('3')], roomsChecked: 4 };
+    expect(afterRoomCheck(page, [room('1'), room('2')])).toEqual({
+      ...page,
+      roomsToCheck: [room('3')],
+      roomsChecked: 6,
+    });
   });
 });
 
@@ -46,6 +67,15 @@ describe('toMapScan', () => {
       error: null,
       busy: false,
       version: 1,
+      createdAt: new Date(0).toISOString(),
+      mapLinks: {},
     });
+  });
+
+  it('reads the upload time and map choices', () => {
+    const links = { '1|Level 4': { mode: 'separate' as const, target: null, name: 'Tower Top' } };
+    const scan = toMapScan({ ...row, claimed_at: null, created_at: '2026-12-01T00:00:00Z', map_links: links }, now);
+    expect(scan.createdAt).toBe('2026-12-01T00:00:00Z');
+    expect(scan.mapLinks).toEqual(links);
   });
 });

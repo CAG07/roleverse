@@ -1,6 +1,6 @@
 // lib/rag/pdf-pages.ts
-// Renders module PDF pages to images for map detection and map reading
-// (see lib/rag/map-vision.ts).
+// Renders module PDF pages, and uploaded map images, to images for map
+// detection and map reading (see lib/rag/map-vision.ts).
 //
 // Uses unpdf — a pure JS/WASM PDF.js build with no native system executable
 // dependency (unlike Poppler/Ghostscript-based tools such as pdftoppm, which
@@ -16,6 +16,7 @@
 
 import { getDocumentProxy, renderPageAsImage } from 'unpdf';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
+import { UserFacingError } from '@/lib/security/client-error';
 
 /** Long edge of a classification thumbnail — about 350 visual tokens per page. */
 const THUMBNAIL_LONG_EDGE = 512;
@@ -82,8 +83,32 @@ export async function renderMapPage(fileBuffer: Buffer, pageNumber: number): Pro
   if (pageNumber < 1 || pageNumber > pdf.numPages) {
     throw new Error(`Page ${pageNumber} does not exist in this PDF.`);
   }
+  return mapPageImages(await renderAtLongEdge(pdf, pageNumber, TILE_SOURCE_LONG_EDGE), pageNumber);
+}
 
-  const sourcePng = await renderAtLongEdge(pdf, pageNumber, TILE_SOURCE_LONG_EDGE);
+/**
+ * An uploaded map image (PNG, JPG or GIF; a GIF's first frame) prepared like a
+ * PDF map page: scaled to the same source size, small images scaled up, so
+ * the full view and tiles match what a PDF page gets. It is page 1.
+ */
+export async function renderImageMap(fileBuffer: Buffer): Promise<MapPageImages> {
+  let image;
+  try {
+    image = await loadImage(fileBuffer);
+  } catch {
+    throw new UserFacingError('This image could not be read. Save it as a PNG and upload it again.');
+  }
+  const scale = TILE_SOURCE_LONG_EDGE / Math.max(image.width, image.height);
+  const canvas = createCanvas(Math.round(image.width * scale), Math.round(image.height * scale));
+  const ctx = canvas.getContext('2d');
+  // White behind transparent areas, so a transparent map reads as printed.
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return mapPageImages(await canvas.encode('png'), 1);
+}
+
+async function mapPageImages(sourcePng: Buffer, pageNumber: number): Promise<MapPageImages> {
   const source = await loadImage(sourcePng);
 
   const fullScale = MAP_LONG_EDGE / Math.max(source.width, source.height);

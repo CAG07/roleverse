@@ -12,7 +12,15 @@ const mapRooms = vi.hoisted(() => ({
   listCampaignMaps: vi.fn(),
   saveMapPosition: vi.fn(),
 }));
-vi.mock('./map-rooms', () => mapRooms);
+// mapOfPosition is pure (lib/rag/map-links.ts), so the real lookup is used.
+vi.mock('./map-rooms', async () => {
+  const { playMapOfPosition } = await import('@/lib/rag/map-links');
+  return {
+    ...mapRooms,
+    mapOfPosition: (maps: Parameters<typeof playMapOfPosition>[0], position: Parameters<typeof playMapOfPosition>[1] | null) =>
+      (position ? playMapOfPosition(maps, position) : null) ?? undefined,
+  };
+});
 vi.mock('@/lib/rag/search-campaign-priority', () => ({ searchCampaignPriorityContent: vi.fn(async () => []) }));
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }));
 
@@ -24,9 +32,11 @@ const room = (mapLabel: string, roomKey: string, pageNumber: number) => ({
   roomKey,
   fileName: 'module.pdf',
   pageNumber,
+  sourceLabel: mapLabel,
   content: `## ${mapLabel} — Room ${roomKey}`,
   connectsTo: [],
   position: null,
+  legendBox: null,
 });
 const entrance19 = room('Entrance Level (EL)', '19', 35);
 const upper19 = room('Upper Level (UL)', '19', 2);
@@ -74,8 +84,26 @@ describe('executeUpdateLocation level guard', () => {
   });
 
   it('looks only on the saved file and page when another upload shares the map label', async () => {
-    const savedMap = { mapLabel: 'Entrance Level (EL)', fileName: 'module.pdf', pageNumber: 35, roomKeys: ['18', '19'] };
-    const otherCopy = { ...savedMap, fileName: 'module-copy.pdf' };
+    const source = (fileName: string) => ({
+      fileName,
+      pageNumber: 35,
+      mapLabel: 'Entrance Level (EL)',
+      roomKeys: ['18', '19'],
+      legendBox: null,
+    });
+    const savedMap = {
+      mapLabel: 'Entrance Level (EL)',
+      fileName: 'module.pdf',
+      pageNumber: 35,
+      roomKeys: ['18', '19'],
+      sources: [source('module.pdf')],
+    };
+    const otherCopy = {
+      ...savedMap,
+      mapLabel: 'Entrance Level (EL) (module-copy.pdf)',
+      fileName: 'module-copy.pdf',
+      sources: [source('module-copy.pdf')],
+    };
     mapRooms.listCampaignMaps.mockResolvedValue([otherCopy, savedMap]);
     mapRooms.findMapRoom.mockResolvedValue({ room: entrance19, neighbors: [] });
     await executeUpdateLocation({ location_label: 'room 19', room_key: '19' }, context);

@@ -1,0 +1,314 @@
+// lib/rag/map-links.ts
+// How uploaded maps combine into the maps used in play. Everything uploaded
+// to Modules & Files is canon, so a later upload can extend or redraw a map
+// from an earlier one: a map whose name matches a map in another upload is
+// never merged or replaced on a guess. The owner chooses, per map, in the
+// Modules & Files panel (saved in module_map_scans.map_links):
+//
+// - add:      the map is an extra section of the other one. Both play as one
+//             map under the other's name; where both have a room number, the
+//             newer upload's room is used.
+// - replace:  the map is a redraw of the other one, which is hidden in play
+//             (not deleted). The map takes the other's name.
+// - separate: the map is its own map, under a name the owner gives.
+//
+// Until the owner chooses, a same-named map from a later upload plays as a
+// separate map with its file name added, and nothing existing changes. A
+// suggestion (from how many room numbers the two share) is shown, never
+// applied on its own.
+//
+// Pure functions only: used by the panel in the browser and by the Game
+// Master's map lookups on the server (lib/mcp/tools/map-rooms.ts).
+
+import type { MapBox } from './map-images';
+
+export type MapLinkMode = 'add' | 'replace' | 'separate';
+
+/** One map as the scan saved it: file, page, and the label read for it. */
+export interface MapRef {
+  fileName: string;
+  pageNumber: number;
+  mapLabel: string;
+}
+
+export interface MapLink {
+  mode: MapLinkMode;
+  /** The map in another upload this one adds to or replaces (null for separate). */
+  target: MapRef | null;
+  /** For separate: the name to play it under. */
+  name?: string;
+}
+
+/** A file's choices, keyed by mapLinkKey(pageNumber, mapLabel) of each of its maps. */
+export type MapLinks = Record<string, MapLink>;
+
+export function mapLinkKey(pageNumber: number, mapLabel: string): string {
+  return `${pageNumber}|${mapLabel}`;
+}
+
+export interface ScannedMap extends MapRef {
+  roomKeys: string[];
+  legendBox: MapBox | null;
+  /** When its file was first scanned (uploads are compared in this order). */
+  uploadedAt: string;
+}
+
+export interface PlayMapSource extends MapRef {
+  roomKeys: string[];
+  legendBox: MapBox | null;
+}
+
+/** A map as used in play: one name, and the scanned maps (newest first) that make it up. */
+export interface PlayMap {
+  mapLabel: string;
+  roomKeys: string[];
+  sources: PlayMapSource[];
+}
+
+export interface MapConflict {
+  /** The newer map, whose file holds the choice. */
+  map: MapRef;
+  /** The older map with the same name. */
+  other: MapRef;
+  /** Room numbers both have, and how many the older map has. */
+  sharedRooms: number;
+  otherRooms: number;
+  suggestion: 'add' | 'replace';
+  /** The name the newer map plays under until the owner chooses. */
+  interimLabel: string;
+}
+
+/** Share of the older map's room numbers a redraw is expected to repeat. */
+const REPLACE_OVERLAP = 0.6;
+
+export function normalizeMapLabel(label: string): string {
+  return label.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+/** "Room 19", "19.", " 19? " → "19"; letters compare case-insensitively. */
+export function normalizeRoomKey(key: string): string {
+  return key
+    .trim()
+    .toLowerCase()
+    .replace(/^(room|area)\s+/, '')
+    .replace(/[.?]+$/, '')
+    .trim();
+}
+
+/** A storage name without its upload time prefix, for showing to people. */
+export function displayFileName(fileName: string): string {
+  return fileName.replace(/^\d+-/, '');
+}
+
+function refId(ref: MapRef): string {
+  return `${ref.fileName}|${ref.pageNumber}|${ref.mapLabel}`;
+}
+
+export function sameMap(a: MapRef, b: MapRef): boolean {
+  return a.fileName === b.fileName && a.pageNumber === b.pageNumber && a.mapLabel === b.mapLabel;
+}
+
+/** How many of the older map's room numbers the newer one also has. */
+export function sharedRoomCount(newer: string[], older: string[]): number {
+  const newerKeys = new Set(newer.map(normalizeRoomKey));
+  return new Set(older.map(normalizeRoomKey).filter((k) => newerKeys.has(k))).size;
+}
+
+export function suggestLink(newer: string[], older: string[]): 'add' | 'replace' {
+  const olderCount = new Set(older.map(normalizeRoomKey)).size;
+  return olderCount > 0 && sharedRoomCount(newer, older) / olderCount >= REPLACE_OVERLAP ? 'replace' : 'add';
+}
+
+function byUpload(a: ScannedMap, b: ScannedMap): number {
+  return a.uploadedAt.localeCompare(b.uploadedAt) || a.fileName.localeCompare(b.fileName) || a.pageNumber - b.pageNumber;
+}
+
+/**
+ * Applies the owner's choices to every scanned map: the maps used in play,
+ * and the same-name clashes still waiting for a choice.
+ */
+export function resolvePlayMaps(
+  maps: ScannedMap[],
+  linksByFile: Record<string, MapLinks>
+): { playMaps: PlayMap[]; conflicts: MapConflict[] } {
+  const ordered = [...maps].sort(byUpload);
+  const byId = new Map(ordered.map((m) => [refId(m), m]));
+  const parent = new Map<string, string>();
+  const replaced = new Map<string, string>(); // replacement id → the id it replaced
+  const hidden = new Set<string>();
+  const ownName = new Map<string, string>();
+  const linked = new Set<string>();
+
+  for (const m of ordered) {
+    const link = linksByFile[m.fileName]?.[mapLinkKey(m.pageNumber, m.mapLabel)];
+    if (!link) continue;
+    const id = refId(m);
+    if (link.mode === 'separate') {
+      linked.add(id);
+      ownName.set(id, link.name?.trim() || `${m.mapLabel} (${displayFileName(m.fileName)})`);
+      continue;
+    }
+    const target = link.target ? byId.get(refId(link.target)) : undefined;
+    if (!target || refId(target) === id) continue; // the other map is gone: play this one on its own
+    linked.add(id);
+    const targetId = refId(target);
+    if (link.mode === 'add') {
+      parent.set(id, targetId);
+    } else {
+      hidden.add(targetId);
+      parent.set(targetId, id);
+      replaced.set(id, targetId);
+    }
+  }
+
+  const root = (id: string): string => {
+    const seen = new Set<string>();
+    let current = id;
+    while (parent.has(current) && !seen.has(current)) {
+      seen.add(current);
+      current = parent.get(current)!;
+    }
+    return current;
+  };
+  const labelOf = (id: string, seen = new Set<string>()): string => {
+    if (ownName.has(id)) return ownName.get(id)!;
+    const was = replaced.get(id);
+    if (was && !seen.has(was)) {
+      seen.add(id);
+      return labelOf(was, seen);
+    }
+    return byId.get(id)!.mapLabel;
+  };
+
+  // Group every visible map under its root, oldest first.
+  const groups = new Map<string, ScannedMap[]>();
+  for (const m of ordered) {
+    const id = refId(m);
+    if (hidden.has(id)) continue;
+    const r = root(id);
+    groups.set(r, [...(groups.get(r) ?? []), m]);
+  }
+
+  interface Group {
+    rootId: string;
+    label: string;
+    members: ScannedMap[]; // oldest first
+  }
+  const grouped: Group[] = [...groups.entries()].map(([rootId, members]) => ({
+    rootId,
+    label: labelOf(rootId),
+    members,
+  }));
+
+  // Same name still clashing: the oldest keeps the name, later ones get their
+  // file name added, and an unchosen clash is reported.
+  const conflicts: MapConflict[] = [];
+  const firstByName = new Map<string, Group>();
+  for (const group of [...grouped].sort((a, b) => byUpload(a.members[0], b.members[0]))) {
+    const name = normalizeMapLabel(group.label);
+    const first = firstByName.get(name);
+    if (!first) {
+      firstByName.set(name, group);
+      continue;
+    }
+    const newest = group.members[group.members.length - 1];
+    const interimLabel = `${group.label} (${displayFileName(newest.fileName)})`;
+    if (!linked.has(group.rootId)) {
+      const older = first.members[0];
+      const newer = byId.get(group.rootId)!;
+      const olderKeys = first.members.flatMap((m) => m.roomKeys);
+      conflicts.push({
+        map: { fileName: newer.fileName, pageNumber: newer.pageNumber, mapLabel: newer.mapLabel },
+        other: { fileName: older.fileName, pageNumber: older.pageNumber, mapLabel: older.mapLabel },
+        sharedRooms: sharedRoomCount(newer.roomKeys, olderKeys),
+        otherRooms: new Set(olderKeys.map(normalizeRoomKey)).size,
+        suggestion: suggestLink(newer.roomKeys, olderKeys),
+        interimLabel,
+      });
+    }
+    group.label = interimLabel;
+  }
+
+  const playMaps: PlayMap[] = grouped.map((group) => {
+    const roomKeys: string[] = [];
+    const seen = new Set<string>();
+    for (const m of group.members) {
+      for (const key of m.roomKeys) {
+        const k = normalizeRoomKey(key);
+        if (!seen.has(k)) {
+          seen.add(k);
+          roomKeys.push(key);
+        }
+      }
+    }
+    return {
+      mapLabel: group.label,
+      roomKeys,
+      sources: [...group.members].reverse().map((m) => ({
+        fileName: m.fileName,
+        pageNumber: m.pageNumber,
+        mapLabel: m.mapLabel,
+        roomKeys: m.roomKeys,
+        legendBox: m.legendBox,
+      })),
+    };
+  });
+  playMaps.sort((a, b) => {
+    const oldest = (p: PlayMap) => p.sources[p.sources.length - 1];
+    const ma = byId.get(refId(oldest(a)))!;
+    const mb = byId.get(refId(oldest(b)))!;
+    return byUpload(ma, mb);
+  });
+  return { playMaps, conflicts };
+}
+
+/** The newest source of a play map that has this room, or null. */
+export function sourceWithRoom(map: PlayMap, roomKey: string): PlayMapSource | null {
+  const key = normalizeRoomKey(roomKey);
+  return map.sources.find((s) => s.roomKeys.some((k) => normalizeRoomKey(k) === key)) ?? null;
+}
+
+/**
+ * The play map a saved position is on: the map holding the exact scanned map
+ * it was saved on, or failing that (its upload was replaced) a map with the
+ * saved name.
+ */
+export function playMapOfPosition(
+  maps: PlayMap[],
+  position: { fileName: string; pageNumber: number; mapLabel: string; sourceLabel?: string }
+): PlayMap | null {
+  const sourceLabel = position.sourceLabel ?? position.mapLabel;
+  return (
+    maps.find((m) =>
+      m.sources.some(
+        (s) => s.fileName === position.fileName && s.pageNumber === position.pageNumber && s.mapLabel === sourceLabel
+      )
+    ) ??
+    maps.find((m) => m.mapLabel === position.mapLabel) ??
+    null
+  );
+}
+
+function toBox(value: unknown): MapBox | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const { x, y, width, height } = value as Record<string, unknown>;
+  return [x, y, width, height].every((n) => typeof n === 'number')
+    ? { x: x as number, y: y as number, width: width as number, height: height as number }
+    : null;
+}
+
+/**
+ * A scanned map from a map-overview row's metadata, or null when it isn't one.
+ * uploadedAt comes from the file's map scan (module_map_scans.created_at).
+ */
+export function scannedMapFromMetadata(metadata: Record<string, unknown>, uploadedAt: string): ScannedMap | null {
+  if (typeof metadata.mapLabel !== 'string' || typeof metadata.title !== 'string') return null;
+  return {
+    fileName: metadata.title,
+    pageNumber: Number(metadata.pageNumber),
+    mapLabel: metadata.mapLabel,
+    roomKeys: Array.isArray(metadata.roomKeys) ? metadata.roomKeys.map(String) : [],
+    legendBox: toBox(metadata.legendBox),
+    uploadedAt,
+  };
+}

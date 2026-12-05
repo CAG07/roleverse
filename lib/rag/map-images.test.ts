@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }));
 
-import { mapImagePath, regionViewRect, roomViewRect } from './map-images';
+import { boxRect, mapImagePath, markRing, regionViewRect, roomViewRect } from './map-images';
 
 describe('roomViewRect', () => {
   it('centres a 50% square on the room', () => {
@@ -41,5 +41,28 @@ describe('mapImagePath', () => {
     expect(mapImagePath('user-1', 'camp-1', '123-module.pdf', 35)).toBe(
       'user-1/map-images/camp-1/123-module.pdf/page-35.png'
     );
+  });
+});
+
+describe('boxRect', () => {
+  it("turns the legend's page box into pixels with a small margin, inside the image", () => {
+    expect(boxRect(4000, 4400, { x: 0.35, y: 0.9, width: 0.6, height: 0.1 })).toEqual({
+      x: 1360,
+      y: 3916,
+      width: 2480,
+      height: 484,
+    });
+  });
+});
+
+describe('markRing', () => {
+  const rect = { x: 1000, y: 1000, width: 2000, height: 2000 };
+
+  it("places the ring on the room's number inside the crop, scaled to the view", () => {
+    expect(markRing(rect, 0.5, 4000, 4000, { x: 0.5, y: 0.5 })).toEqual({ cx: 500, cy: 500, radius: 30 });
+  });
+
+  it('is null when the number is outside the crop', () => {
+    expect(markRing(rect, 0.5, 4000, 4000, { x: 0.1, y: 0.1 })).toBeNull();
   });
 });

@@ -2,7 +2,8 @@
 // Saved progress of reading one module PDF's maps (public.module_map_scans),
 // so an interrupted scan resumes the next time the campaign is opened.
 //
-// Every step (finding map pages, reading one page) first claims the scan:
+// Every step (finding map pages, reading one page, checking a batch of a
+// page's rooms) first claims the scan:
 // claimed_at is set only if no other request holds a fresh claim. A claim
 // older than CLAIM_TIMEOUT_MS (the maps route's 5-minute limit) is treated as
 // abandoned. A step that can't claim the scan returns "busy", and the panel
@@ -10,6 +11,8 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { IndexMapPageResult } from './index-map-pages';
+import { ROOMS_PER_CHECK_STEP, type RoomToCheck } from './map-room-check';
+import type { MapLinks } from './map-links';
 import { MAP_SCAN_VERSION } from './map-scan-version';
 
 export const CLAIM_TIMEOUT_MS = 5 * 60 * 1000;
@@ -26,6 +29,10 @@ export interface MapScan {
   busy: boolean;
   /** Which version of map reading produced it (map-scan-version.ts). */
   version: number;
+  /** When this file was first scanned; the order uploads are compared in. */
+  createdAt: string;
+  /** How this file's maps relate to same-named maps in other uploads (map-links.ts). */
+  mapLinks: MapLinks;
 }
 
 interface MapScanRow {
@@ -36,9 +43,11 @@ interface MapScanRow {
   error: string | null;
   claimed_at: string | null;
   scan_version?: number | null;
+  created_at?: string | null;
+  map_links?: unknown;
 }
 
-const COLUMNS = 'file_name, status, map_pages, page_results, error, claimed_at, scan_version';
+const COLUMNS = 'file_name, status, map_pages, page_results, error, claimed_at, scan_version, created_at, map_links';
 
 function staleBefore(): string {
   return new Date(Date.now() - CLAIM_TIMEOUT_MS).toISOString();
@@ -58,13 +67,42 @@ export function toMapScan(row: MapScanRow, now = Date.now()): MapScan {
     error: row.error,
     busy: claimedAt !== null && now - claimedAt < CLAIM_TIMEOUT_MS,
     version: row.scan_version ?? 1,
+    createdAt: row.created_at ?? new Date(0).toISOString(),
+    mapLinks:
+      typeof row.map_links === 'object' && row.map_links !== null && !Array.isArray(row.map_links)
+        ? (row.map_links as MapLinks)
+        : {},
   };
 }
 
-/** The next map page that hasn't been read yet, or null when all are done. */
-export function nextUnreadPage(scan: Pick<MapScan, 'mapPages' | 'pageResults'>): number | null {
-  const done = new Set(scan.pageResults.map((r) => r.pageNumber));
-  return scan.mapPages.find((page) => !done.has(page)) ?? null;
+export type MapScanStep =
+  | { kind: 'read'; pageNumber: number }
+  | { kind: 'check'; pageNumber: number; rooms: RoomToCheck[] };
+
+/**
+ * The scan's next step, in page order: read a page that hasn't been read, or
+ * check the next batch of a read page's rooms. Null when everything is done.
+ */
+export function nextStep(scan: Pick<MapScan, 'mapPages' | 'pageResults'>): MapScanStep | null {
+  for (const pageNumber of scan.mapPages) {
+    const result = scan.pageResults.find((r) => r.pageNumber === pageNumber);
+    if (!result) return { kind: 'read', pageNumber };
+    if (result.roomsToCheck && result.roomsToCheck.length > 0) {
+      return { kind: 'check', pageNumber, rooms: result.roomsToCheck.slice(0, ROOMS_PER_CHECK_STEP) };
+    }
+  }
+  return null;
+}
+
+/** A page's result after a batch of its rooms was checked. */
+export function afterRoomCheck(result: IndexMapPageResult, checked: RoomToCheck[]): IndexMapPageResult {
+  const done = new Set(checked.map((r) => `${r.mapLabel}|${r.roomKey}`));
+  const remaining = (result.roomsToCheck ?? []).filter((r) => !done.has(`${r.mapLabel}|${r.roomKey}`));
+  return {
+    ...result,
+    roomsToCheck: remaining,
+    roomsChecked: (result.roomsChecked ?? 0) + ((result.roomsToCheck?.length ?? 0) - remaining.length),
+  };
 }
 
 export async function listMapScans(supabase: SupabaseClient, campaignId: string): Promise<MapScan[]> {
@@ -169,7 +207,7 @@ export async function recordPageResult(
     ? [...scan.pageResults.filter((r) => r.pageNumber !== result.pageNumber), result]
     : scan.pageResults;
   const updated: MapScan = { ...scan, pageResults, busy: false };
-  updated.status = nextUnreadPage(updated) === null ? 'done' : 'reading';
+  updated.status = nextStep(updated) === null ? 'done' : 'reading';
 
   const { error } = await supabase
     .from('module_map_scans')
@@ -183,6 +221,21 @@ export async function recordPageResult(
     .eq('file_name', scan.fileName);
   if (error) throw new Error(`Failed to save map scan progress: ${error.message}`);
   return updated;
+}
+
+/** Saves how this file's maps relate to same-named maps in other uploads. */
+export async function saveMapLinks(
+  supabase: SupabaseClient,
+  campaignId: string,
+  fileName: string,
+  mapLinks: MapLinks
+): Promise<void> {
+  const { error } = await supabase
+    .from('module_map_scans')
+    .update({ map_links: mapLinks, updated_at: new Date().toISOString() })
+    .eq('campaign_id', campaignId)
+    .eq('file_name', fileName);
+  if (error) throw new Error(`Failed to save the map choice: ${error.message}`);
 }
 
 export async function deleteMapScan(supabase: SupabaseClient, campaignId: string, fileName: string): Promise<void> {

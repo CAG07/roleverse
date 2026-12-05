@@ -7,5 +7,6 @@
 // 1: rooms and exits as text.
 // 2: also saves each map page's image and each room's position on it.
 // 3: traces where each corridor leads, and reads north as the top of the page.
+// 4: checks every room on its own, wall by wall, and finds the map's legend.
 
-export const MAP_SCAN_VERSION = 3;
+export const MAP_SCAN_VERSION = 4;

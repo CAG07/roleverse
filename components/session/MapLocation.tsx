@@ -6,21 +6,28 @@
 // player can correct it here by picking the map and room (and whether the party
 // is inside the room or beside it, in an entrance or corridor), and the Game
 // Master follows the saved position from its next reply. Hidden for campaigns
-// whose uploads have no maps.
+// whose uploads have no maps. The maps listed are the ones used in play, with
+// the owner's add/replace/separate choices applied (lib/rag/map-links.ts).
 
 import { useEffect, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
+import {
+  playMapOfPosition,
+  resolvePlayMaps,
+  scannedMapFromMetadata,
+  sourceWithRoom,
+  type MapLinks,
+  type PlayMap,
+  type ScannedMap,
+} from '@/lib/rag/map-links';
 import styles from './MapLocation.module.css';
 
-interface KnownMap {
-  mapLabel: string;
-  roomKeys: string[];
-  fileName: string;
-  pageNumber: number;
-}
+type KnownMap = PlayMap;
 
 interface SavedPosition {
   mapLabel: string;
+  /** The scanned map's own label, when it differs from mapLabel. */
+  sourceLabel?: string;
   roomKey: string;
   fileName: string;
   pageNumber: number;
@@ -30,10 +37,10 @@ interface SavedPosition {
   spot?: string;
 }
 
-function describePosition(position: SavedPosition): string {
-  if (!position.beside) return `${position.mapLabel} · Room ${position.roomKey}`;
+function describePosition(position: SavedPosition, mapLabel: string): string {
+  if (!position.beside) return `${mapLabel} · Room ${position.roomKey}`;
   const spot = position.spot ? ` (${position.spot})` : '';
-  return `${position.mapLabel} · Beside Room ${position.roomKey}${spot}`;
+  return `${mapLabel} · Beside Room ${position.roomKey}${spot}`;
 }
 
 interface MapLocationProps {
@@ -42,9 +49,12 @@ interface MapLocationProps {
   refreshKey: number;
 }
 
-function mapId(map: Pick<KnownMap, 'fileName' | 'pageNumber' | 'mapLabel'>): string {
-  return `${map.fileName}|${map.pageNumber}|${map.mapLabel}`;
+/** Play map names are unique, so the name identifies the map. */
+function mapId(map: Pick<KnownMap, 'mapLabel'>): string {
+  return map.mapLabel;
 }
+
+type ScanRow = { file_name: string; created_at: string; map_links?: unknown };
 
 export default function MapLocation({ campaignId, refreshKey }: MapLocationProps) {
   const [maps, setMaps] = useState<KnownMap[]>([]);
@@ -60,7 +70,7 @@ export default function MapLocation({ campaignId, refreshKey }: MapLocationProps
     let cancelled = false;
     async function load() {
       const supabase = createClient();
-      const [{ data: overviewRows }, { data: campaign }] = await Promise.all([
+      const [{ data: overviewRows }, { data: campaign }, scansWithLinks] = await Promise.all([
         supabase
           .from('campaign_embeddings')
           .select('metadata')
@@ -69,23 +79,27 @@ export default function MapLocation({ campaignId, refreshKey }: MapLocationProps
           .eq('metadata->>category', 'map_layout')
           .eq('metadata->>mapOverview', 'true'),
         supabase.from('campaigns').select('current_map_position').eq('id', campaignId).maybeSingle(),
+        supabase.from('module_map_scans').select('file_name, created_at, map_links').eq('campaign_id', campaignId),
       ]);
+      // Before the map_links column exists: every map on its own.
+      const scans = (
+        scansWithLinks.error
+          ? (await supabase.from('module_map_scans').select('file_name, created_at').eq('campaign_id', campaignId)).data
+          : scansWithLinks.data
+      ) as ScanRow[] | null;
       if (cancelled) return;
 
-      const known = ((overviewRows ?? []) as { metadata: Record<string, unknown> }[])
-        .map(({ metadata: m }) =>
-          typeof m.mapLabel === 'string' && typeof m.title === 'string'
-            ? {
-                mapLabel: m.mapLabel,
-                roomKeys: Array.isArray(m.roomKeys) ? m.roomKeys.map(String) : [],
-                fileName: m.title,
-                pageNumber: Number(m.pageNumber),
-              }
-            : null
+      const uploadedAt = new Map((scans ?? []).map((r) => [r.file_name, r.created_at]));
+      const links: Record<string, MapLinks> = {};
+      for (const r of scans ?? []) {
+        if (typeof r.map_links === 'object' && r.map_links !== null) links[r.file_name] = r.map_links as MapLinks;
+      }
+      const scanned = ((overviewRows ?? []) as { metadata: Record<string, unknown> }[])
+        .map(({ metadata }) =>
+          scannedMapFromMetadata(metadata, uploadedAt.get(String(metadata.title)) ?? new Date(0).toISOString())
         )
-        .filter((m): m is KnownMap => m !== null)
-        .sort((a, b) => a.pageNumber - b.pageNumber);
-      setMaps(known);
+        .filter((m): m is ScannedMap => m !== null);
+      setMaps(resolvePlayMaps(scanned, links).playMaps);
 
       const saved = campaign?.current_map_position as SavedPosition | null | undefined;
       setPosition(saved && typeof saved.mapLabel === 'string' && typeof saved.roomKey === 'string' ? saved : null);
@@ -98,8 +112,10 @@ export default function MapLocation({ campaignId, refreshKey }: MapLocationProps
 
   if (maps.length === 0) return null;
 
+  const positionMap = position ? (playMapOfPosition(maps, position) ?? undefined) : undefined;
+
   const startEditing = () => {
-    const current = position ? maps.find((m) => mapId(m) === mapId(position)) : undefined;
+    const current = positionMap;
     const map = current ?? maps[0];
     setDraftMap(mapId(map));
     setDraftRoom(current ? position!.roomKey : (map.roomKeys[0] ?? ''));
@@ -132,15 +148,19 @@ export default function MapLocation({ campaignId, refreshKey }: MapLocationProps
   const draftPosition = (map: KnownMap): SavedPosition => {
     const unchanged =
       !!position &&
-      mapId(position) === mapId(map) &&
+      !!positionMap &&
+      mapId(positionMap) === mapId(map) &&
       position.roomKey === draftRoom &&
       position.beside === true &&
       draftBeside;
+    // The room's own sheet: the newest upload of this map that has the room.
+    const source = sourceWithRoom(map, draftRoom) ?? map.sources[map.sources.length - 1];
     return {
       mapLabel: map.mapLabel,
+      ...(source.mapLabel !== map.mapLabel ? { sourceLabel: source.mapLabel } : {}),
       roomKey: draftRoom,
-      fileName: map.fileName,
-      pageNumber: map.pageNumber,
+      fileName: source.fileName,
+      pageNumber: source.pageNumber,
       ...(draftBeside ? { beside: true } : {}),
       ...(unchanged && position?.spot ? { spot: position.spot } : {}),
     };
@@ -152,7 +172,7 @@ export default function MapLocation({ campaignId, refreshKey }: MapLocationProps
       {!editing ? (
         <div className={styles.summaryRow}>
           <span className={styles.summary}>
-            {position ? describePosition(position) : 'Not in a mapped room'}
+            {position ? describePosition(position, positionMap?.mapLabel ?? position.mapLabel) : 'Not in a mapped room'}
           </span>
           <button type="button" className={styles.btnChange} onClick={startEditing}>
             Change

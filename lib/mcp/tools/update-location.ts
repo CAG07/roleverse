@@ -42,6 +42,7 @@ import {
   findMapRoom,
   getMapPosition,
   listCampaignMaps,
+  mapOfPosition,
   saveMapPosition,
   type MapRoomRecord,
 } from './map-rooms';
@@ -110,24 +111,12 @@ export async function executeUpdateLocation(
     const requestedMap = input.map_label?.trim() || current?.mapLabel;
     // Without a map_label, look only on the saved file and page: two uploads
     // or pages can share a label, which findMapRoom would reject as ambiguous.
-    const savedMap =
-      !input.map_label?.trim() && current
-        ? maps.filter(
-            (m) =>
-              m.fileName === current.fileName &&
-              m.pageNumber === current.pageNumber &&
-              m.mapLabel === current.mapLabel
-          )
-        : [];
+    const onMap = !input.map_label?.trim() ? mapOfPosition(maps, current) : undefined;
+    const savedMap = onMap ? [onMap] : [];
     const found = requestedMap
       ? await findMapRoom(context.campaignId, requestedMap, input.room_key, savedMap.length > 0 ? savedMap : maps)
       : null;
-    const changesLevel =
-      !!current &&
-      !!found &&
-      (found.room.mapLabel !== current.mapLabel ||
-        found.room.fileName !== current.fileName ||
-        found.room.pageNumber !== current.pageNumber);
+    const changesLevel = !!current && !!found && found.room.mapLabel !== (mapOfPosition(maps, current)?.mapLabel ?? current.mapLabel);
 
     if (!requestedMap) {
       note =

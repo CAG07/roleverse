@@ -13,17 +13,25 @@
 // Each map page's high-resolution render is also saved (map-images.ts), and
 // each room chunk records where the room sits on the page, so the Game Master
 // can be shown the map around the party's room during play.
+//
+// An uploaded map image (PNG, JPG, GIF) is one map page (page 1), named after
+// its file. After a page is read, its rooms are listed in roomsToCheck and
+// checked one by one (lib/rag/map-room-check.ts).
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { embedBatch } from './embed';
 import { deleteMapImages, mapImagePath, saveMapPageImage } from './map-images';
-import { renderMapPage, renderPageThumbnails } from './pdf-pages';
+import { renderImageMap, renderMapPage, renderPageThumbnails } from './pdf-pages';
 import {
   classifyMapPages,
   formatMapOverviewMarkdown,
   formatMapRoomMarkdown,
+  roomConnections,
   transcribeMapPage,
+  type MapTranscription,
 } from './map-vision';
+import { isImageMapFile, mapNameFromFile } from './module-file-types';
+import type { RoomToCheck } from './map-room-check';
 import type { ChunkMetadata } from './types';
 
 export interface MapPageContext {
@@ -43,6 +51,10 @@ export interface IndexMapPageResult {
   truncated: boolean;
   /** False when the page couldn't be read at all (API or parse failure). */
   read: boolean;
+  /** Rooms read but not yet checked one by one (map-room-check.ts). */
+  roomsToCheck?: RoomToCheck[];
+  /** Rooms already checked one by one. */
+  roomsChecked?: number;
 }
 
 /** Removes this file's map chunks — every page, or just one page. */
@@ -72,8 +84,10 @@ export async function deleteMapChunks(
  * replacement ready. A failed scan leaves everything as it was.
  */
 export async function findMapPages(ctx: MapPageContext): Promise<number[]> {
-  const thumbnails = await renderPageThumbnails(ctx.fileBuffer);
-  const mapPages = await classifyMapPages(thumbnails);
+  // An uploaded image is one map; there are no pages to check.
+  const mapPages = isImageMapFile(ctx.fileName)
+    ? [1]
+    : await classifyMapPages(await renderPageThumbnails(ctx.fileBuffer));
   await deleteStaleMapChunks(ctx, mapPages);
   await deleteMapImages(ctx.supabase, ctx.userId, ctx.campaignId, ctx.fileName, mapPages).catch((err) =>
     console.warn('[map-pages] Failed to remove old map images:', err)
@@ -100,9 +114,22 @@ async function deleteStaleMapChunks(ctx: MapPageContext, mapPages: number[]): Pr
  * after the new reading and its embeddings are ready, so a failed or empty
  * reading keeps whatever the page had before.
  */
+/**
+ * An uploaded image is known by its file name, whatever title the scan read:
+ * the uploader named it. A second map in the same image keeps its own title
+ * after the file's name, so the two stay apart.
+ */
+export function nameImageMaps(maps: MapTranscription[], fileName: string): MapTranscription[] {
+  const name = mapNameFromFile(fileName);
+  if (!name) return maps;
+  return maps.map((map, i) => ({ ...map, mapLabel: i === 0 ? name : `${name}: ${map.mapLabel}` }));
+}
+
 export async function indexMapPage(ctx: MapPageContext, pageNumber: number): Promise<IndexMapPageResult> {
-  const images = await renderMapPage(ctx.fileBuffer, pageNumber);
+  const isImage = isImageMapFile(ctx.fileName);
+  const images = isImage ? await renderImageMap(ctx.fileBuffer) : await renderMapPage(ctx.fileBuffer, pageNumber);
   const reading = await transcribeMapPage(images);
+  if (isImage && reading.maps) reading.maps = nameImageMaps(reading.maps, ctx.fileName);
 
   if (!reading.maps || reading.maps.length === 0) {
     return { pageNumber, mapsFound: 0, roomsFound: 0, truncated: reading.truncated, read: reading.maps !== null };
@@ -120,7 +147,12 @@ export async function indexMapPage(ctx: MapPageContext, pageNumber: number): Pro
     };
     rows.push({
       content: formatMapOverviewMarkdown(map),
-      metadata: { ...base, mapOverview: true, roomKeys: map.rooms.map((r) => r.key) },
+      metadata: {
+        ...base,
+        mapOverview: true,
+        roomKeys: map.rooms.map((r) => r.key),
+        ...(map.legendBox ? { legendBox: map.legendBox } : {}),
+      },
     });
     for (const room of map.rooms) {
       rows.push({
@@ -129,11 +161,7 @@ export async function indexMapPage(ctx: MapPageContext, pageNumber: number): Pro
           ...base,
           roomKey: room.key,
           ...(room.position ? { position: room.position } : {}),
-          // Rooms reached along a corridor count as connected, so the Game
-          // Master sees where a corridor exit actually leads.
-          connectsTo: [
-            ...new Set(room.exits.filter((e) => !e.toLevel).flatMap((e) => [e.to, ...e.reaches])),
-          ].filter((key) => key !== 'corridor' && key !== 'outside'),
+          connectsTo: roomConnections(room.exits),
         },
       });
     }
@@ -171,5 +199,7 @@ export async function indexMapPage(ctx: MapPageContext, pageNumber: number): Pro
     roomsFound: reading.maps.reduce((sum, m) => sum + m.rooms.length, 0),
     truncated: reading.truncated,
     read: true,
+    roomsToCheck: reading.maps.flatMap((m) => m.rooms.map((r) => ({ mapLabel: m.mapLabel, roomKey: r.key }))),
+    roomsChecked: 0,
   };
 }
