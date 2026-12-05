@@ -25,6 +25,7 @@ import {
   type MapContext,
 } from '../tools/map-rooms';
 import { fetchMapChangeNotes, formatUploadDate, uploadDateOf } from '../tools/module-canon';
+import { createLabelStripper } from '@/lib/sessions/agent-label';
 import { displayFileName } from '@/lib/rag/map-links';
 import type { MapView } from '@/lib/rag/map-images';
 import type { UpdateLocationInput } from '../tools/update-location';
@@ -1343,12 +1344,23 @@ export async function* streamGameMasterAgent(
       messages,
     });
 
+    // Each model call can start with a label copied from the history; a
+    // reply continuing after a tool call is stripped too, not just the first.
+    const labels = createLabelStripper();
     for await (const event of stream) {
       if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
         firstText ??= Date.now();
-        yield event.delta.text;
-        fullContent += event.delta.text;
+        const text = labels.push(event.delta.text);
+        if (text) {
+          yield text;
+          fullContent += text;
+        }
       }
+    }
+    const heldBack = labels.flush();
+    if (heldBack) {
+      yield heldBack;
+      fullContent += heldBack;
     }
 
     const finalMsg = await stream.finalMessage();

@@ -3,21 +3,35 @@
 // label ("[Game Master] …"), and a model sometimes starts its own reply the same
 // way. Labels must never reach the chat or the stored transcript, so a reply's
 // opening label is removed as it streams: the first few characters are held
-// back only until it's clear whether they are a label.
+// back only until it's clear whether they are a label. The Game Master strips
+// at the start of each model call (a reply can continue after a tool call),
+// and the message route strips the start of every reply.
+//
+// Matched without case, bare or in bold ("**[Game Master]**", "__[Lore
+// Keeper]__"), with any colon after it ("[Game Master]: The cave…").
 
-const LABELS = ['[Game Master]', '[Rules Arbiter]', '[Lore Keeper]'];
+const LABEL_FORMS = ['[game master]', '[rules arbiter]', '[lore keeper]'].flatMap((label) => [
+  label,
+  `**${label}**`,
+  `__${label}__`,
+  `*${label}*`,
+]);
 
 /** Whether the start of a reply could still turn into an agent label. */
 function couldBeLabel(text: string): boolean {
-  const start = text.trimStart();
-  return start === '' || LABELS.some((label) => label.startsWith(start) || start.startsWith(label));
+  const start = text.trimStart().toLowerCase();
+  return start === '' || LABEL_FORMS.some((form) => form.startsWith(start));
 }
 
-/** A leading agent label (and the whitespace after it) at the start of the text, or null. */
+/** A leading agent label (with any whitespace before it) at the start of the text, or null. */
 function leadingLabel(text: string): string | null {
   const start = text.trimStart();
-  const label = LABELS.find((l) => start.startsWith(l));
-  return label ? text.slice(0, text.length - start.length + label.length) : null;
+  const lower = start.toLowerCase();
+  // The longest form first, so "**[Game Master]**" isn't cut after "*".
+  const form = [...LABEL_FORMS].sort((a, b) => b.length - a.length).find((f) => lower.startsWith(f));
+  if (!form) return null;
+  // A bold form needs its closing marks before it counts as complete.
+  return text.slice(0, text.length - start.length + form.length);
 }
 
 export interface LabelStripper {
@@ -27,15 +41,16 @@ export interface LabelStripper {
   flush(): string;
 }
 
-/** Removes an agent label from the start of a streamed reply. */
+/** Removes an agent label (and a colon after it) from the start of a streamed reply. */
 export function createLabelStripper(): LabelStripper {
   let held = '';
   let decided = false;
   let trimNext = false;
 
+  // After a label: drop the colon and spaces that follow it, wherever the stream splits them.
   const release = (text: string): string => {
     if (!trimNext) return text;
-    const trimmed = text.trimStart();
+    const trimmed = text.replace(/^[\s:]+/, '');
     if (trimmed) trimNext = false;
     return trimmed;
   };
@@ -44,8 +59,13 @@ export function createLabelStripper(): LabelStripper {
     push(text) {
       if (decided) return release(text);
       held += text;
+      // A bare "[game master]" might still grow into its bold form: wait while it could.
       const label = leadingLabel(held);
-      if (label) {
+      const longer = LABEL_FORMS.some((form) => {
+        const start = held.trimStart().toLowerCase();
+        return form.length > start.length && form.startsWith(start);
+      });
+      if (label && !longer) {
         decided = true;
         trimNext = true;
         const rest = held.slice(label.length);
@@ -53,6 +73,14 @@ export function createLabelStripper(): LabelStripper {
         return release(rest);
       }
       if (couldBeLabel(held)) return '';
+      if (label) {
+        // It stopped short of a longer form: the shorter label it holds is the label.
+        decided = true;
+        trimNext = true;
+        const rest = held.slice(label.length);
+        held = '';
+        return release(rest);
+      }
       decided = true;
       const out = held;
       held = '';
@@ -61,7 +89,8 @@ export function createLabelStripper(): LabelStripper {
     flush() {
       if (decided) return '';
       decided = true;
-      const out = held;
+      const label = leadingLabel(held);
+      const out = label ? held.slice(label.length).replace(/^[\s:]+/, '') : held;
       held = '';
       return out;
     },

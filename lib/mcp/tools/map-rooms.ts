@@ -66,6 +66,8 @@ export interface MapPosition {
   beside?: boolean;
   /** The Game Master's own name for that spot ("corridor south of Room 14"), when beside. */
   spot?: string;
+  /** The room's own module entry (room-key.ts), saved on a move so later turns don't look it up. */
+  entry?: string;
 }
 
 interface MapRow {
@@ -285,7 +287,8 @@ export async function saveMapPosition(
   campaignId: string,
   room: MapRoomRecord,
   beside = false,
-  spot?: string
+  spot?: string,
+  entry?: string | null
 ): Promise<void> {
   const spotName = beside ? spot?.trim().slice(0, MAX_SPOT_CHARS) : undefined;
   const supabase = await createClient();
@@ -298,6 +301,7 @@ export async function saveMapPosition(
     updatedAt: new Date().toISOString(),
     ...(beside ? { beside: true } : {}),
     ...(spotName ? { spot: spotName } : {}),
+    ...(entry && !beside ? { entry } : {}),
   };
   const { error } = await supabase
     .from('campaigns')
@@ -495,11 +499,16 @@ export async function fetchMapContext(campaignId: string, userId: string, includ
     const savedMap = mapOfPosition(maps, position);
     const found =
       position && savedMap ? await findMapRoom(campaignId, savedMap.mapLabel, position.roomKey, [savedMap]) : null;
+    // The room's own module entry: saved with the position on a move, looked
+    // up otherwise. Not given when the party is only beside the room.
+    const keyLookup =
+      !found || position?.beside
+        ? Promise.resolve(null)
+        : position?.entry
+          ? Promise.resolve(position.entry)
+          : findRoomKeyText(campaignId, found.room);
     const [view, keyText] = found
-      ? await Promise.all([
-          roomMapView(userId, campaignId, found.room, includeLegend),
-          findRoomKeyText(campaignId, found.room),
-        ])
+      ? await Promise.all([roomMapView(userId, campaignId, found.room, includeLegend), keyLookup])
       : [null, null];
 
     return {

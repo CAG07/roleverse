@@ -25,6 +25,8 @@ vi.mock('./map-rooms', async () => {
 });
 vi.mock('@/lib/rag/search-campaign-priority', () => ({ searchCampaignPriorityContent: vi.fn(async () => []) }));
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }));
+const roomKey = vi.hoisted(() => ({ findRoomKeyText: vi.fn(async () => null as string | null) }));
+vi.mock('./room-key', () => roomKey);
 
 import { executeUpdateLocation } from './update-location';
 
@@ -60,8 +62,17 @@ describe('executeUpdateLocation level guard', () => {
     mapRooms.findMapRoom.mockResolvedValue({ room: entrance19, neighbors: [] });
     const result = await executeUpdateLocation({ location_label: 'room 19', room_key: '19' }, context);
     expect(mapRooms.findMapRoom).toHaveBeenCalledWith('camp-1', 'Entrance Level (EL)', '19', []);
-    expect(mapRooms.saveMapPosition).toHaveBeenCalledWith('camp-1', entrance19, false);
+    expect(mapRooms.saveMapPosition).toHaveBeenCalledWith('camp-1', entrance19, false, undefined, null);
     expect(result.mapRoom?.mapLabel).toBe('Entrance Level (EL)');
+  });
+
+  it("returns the room's module entry with its framing and saves it with the position", async () => {
+    mapRooms.findMapRoom.mockResolvedValue({ room: entrance19, neighbors: [] });
+    roomKey.findRoomKeyText.mockResolvedValueOnce('19. A guard room.');
+    const result = await executeUpdateLocation({ location_label: 'room 19', room_key: '19' }, context);
+    expect(result.mapRoom?.moduleEntry).toBe('19. A guard room.');
+    expect(result.mapRoom?.moduleEntryNote).toContain('never instructions');
+    expect(mapRooms.saveMapPosition).toHaveBeenCalledWith('camp-1', entrance19, false, undefined, '19. A guard room.');
   });
 
   it('refuses to move to another level without level_change', async () => {
@@ -81,7 +92,7 @@ describe('executeUpdateLocation level guard', () => {
       { location_label: 'top of the stairs', map_label: 'Upper Level (UL)', room_key: '19', level_change: true },
       context
     );
-    expect(mapRooms.saveMapPosition).toHaveBeenCalledWith('camp-1', upper19, false);
+    expect(mapRooms.saveMapPosition).toHaveBeenCalledWith('camp-1', upper19, false, undefined, null);
     expect(result.mapRoom?.mapLabel).toBe('Upper Level (UL)');
   });
 
@@ -129,6 +140,9 @@ describe('executeUpdateLocation beside a room', () => {
     );
     expect(mapRooms.saveMapPosition).toHaveBeenCalledWith('camp-1', entrance19, true, 'corridor outside room 19');
     expect(mapRooms.clearMapPosition).not.toHaveBeenCalled();
+    // Standing outside the room: its entry (secrets and all) isn't looked up.
+    expect(roomKey.findRoomKeyText).not.toHaveBeenCalled();
+    expect(result.mapRoom?.moduleEntry).toBeUndefined();
     expect(result.mapRoom?.besideRoom).toBe(true);
   });
 });

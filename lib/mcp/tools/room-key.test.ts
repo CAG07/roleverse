@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }));
 
-import { extractKeyedEntry, levelAbbreviation, roomKeyPattern } from './room-key';
+import { extractKeyedEntry, levelAbbreviation, roomKeyPattern, shortlistEntries } from './room-key';
 
 const PAGE = [
   '13. This small room is bare except for a broken stool.',
@@ -54,6 +54,27 @@ describe('room key lookup', () => {
       expect(entry, text).toMatch(/[Ww]orship [Aa]lcove/);
       expect(entry, text).not.toMatch(/15/);
     }
+  });
+
+  it('keeps a numbered list inside the entry, stopping only at a higher room number', () => {
+    const text = '14. An alcove. The chest holds:\n1. Potion of healing\n2. Scroll of light\n15. A long hall.';
+    expect(extractKeyedEntry(text, '14', null)).toBe(
+      '14. An alcove. The chest holds:\n1. Potion of healing\n2. Scroll of light'
+    );
+  });
+
+  it('ignores an all-digit level abbreviation, which would make Room 14 match "114."', () => {
+    expect(levelAbbreviation('Dungeon Level (1)')).toBeNull();
+    expect(extractKeyedEntry('114. The throne room.', '14', levelAbbreviation('Dungeon Level (1)'))).toBeNull();
+  });
+
+  it('prefers a real description to a table row, and the map’s own module', () => {
+    const row = { entry: '2. Ghouls (2d4)', sameFile: true };
+    const otherFile = { entry: `2. ${'A dusty guard room with a broken table. '.repeat(3)}`, sameFile: false };
+    const ownFile = { entry: `2. ${'A cold cellar lined with empty racks. '.repeat(3)}`, sameFile: true };
+    expect(shortlistEntries([row, otherFile, ownFile])).toEqual([ownFile]);
+    expect(shortlistEntries([row, otherFile])).toEqual([otherFile]);
+    expect(shortlistEntries([row])).toEqual([row]);
   });
 
   it('ignores page numbers and mentions of a room inside a sentence', () => {

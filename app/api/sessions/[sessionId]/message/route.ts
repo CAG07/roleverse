@@ -166,6 +166,20 @@ export async function POST(
       }
 
       let fullContent = '';
+      // An agent label the model copied from the history ("[Game Master] …")
+      // is removed before anything is shown or saved.
+      const labels = createLabelStripper();
+      const sendText = (text: string) => {
+        if (!text) return;
+        if (!fullContent) timing.firstText = Date.now();
+        fullContent += text;
+        emit('token', { text });
+      };
+      const logTiming = (outcome: string) =>
+        console.info(
+          `[timing] ${agentRole} (${outcome}): routing ${timing.routed - receivedMs}ms, first text after ` +
+            `${timing.firstText ? timing.firstText - receivedMs : '-'}ms, whole reply ${Date.now() - receivedMs}ms`
+        );
 
       try {
         emit('agent_type', { agentType: agentRole });
@@ -203,15 +217,6 @@ export async function POST(
         }
 
         // --- Stream tokens (manual iteration to capture the generator's return value) ---
-        // An agent label the model copied from the history ("[Game Master] …")
-        // is removed before anything is shown or saved.
-        const labels = createLabelStripper();
-        const sendText = (text: string) => {
-          if (!text) return;
-          if (!fullContent) timing.firstText = Date.now();
-          fullContent += text;
-          emit('token', { text });
-        };
         const iterator = agentGen[Symbol.asyncIterator]();
         let step = await iterator.next();
         while (!step.done) {
@@ -219,10 +224,7 @@ export async function POST(
           step = await iterator.next();
         }
         sendText(labels.flush());
-        console.info(
-          `[timing] ${agentRole}: routing ${timing.routed - receivedMs}ms, first text after ` +
-            `${timing.firstText ? timing.firstText - receivedMs : '-'}ms, whole reply ${Date.now() - receivedMs}ms`
-        );
+        logTiming('done');
 
         const result = step.value;
         if (result.flaggedNpcs?.length) {
@@ -257,6 +259,9 @@ export async function POST(
         emit('done', {});
       } catch (err) {
         const errMsg = clientErrorMessage(err, 'The response was interrupted. Please try again.', 'agent stream');
+        // Text still held back while checking for a label belongs in the saved part.
+        sendText(labels.flush());
+        logTiming('failed');
 
         if (fullContent) {
           const now = new Date().toISOString();

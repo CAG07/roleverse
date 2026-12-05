@@ -33,4 +33,16 @@ describe('agent label stripping', () => {
   it('returns a short reply held back at the end', () => {
     expect(streamed(['[Ga'])).toBe('[Ga');
   });
+
+  it('removes bold, lowercase and colon variants', () => {
+    expect(stripAgentLabel('[Game Master]: The cave is quiet.')).toBe('The cave is quiet.');
+    expect(stripAgentLabel('**[Game Master]** The cave is quiet.')).toBe('The cave is quiet.');
+    expect(stripAgentLabel('[game master] The cave is quiet.')).toBe('The cave is quiet.');
+    expect(streamed(['**[Lore', ' Keeper]**', ':', ' Aldric was the smith.'])).toBe('Aldric was the smith.');
+    expect(streamed(['[Game Master]', ':', ' ', 'Done.'])).toBe('Done.');
+  });
+
+  it('keeps bold text that is not a label', () => {
+    expect(streamed(['**', 'Room 14**', ' is quiet.'])).toBe('**Room 14** is quiet.');
+  });
 });
