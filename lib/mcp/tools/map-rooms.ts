@@ -14,7 +14,13 @@
 // several scanned maps (sources), each with its own page image.
 
 import { createClient } from '@/lib/supabase/server';
-import { loadMapView, mapImagePath, type MapBox, type MapPoint, type MapView } from '@/lib/rag/map-images';
+import {
+  loadMapView,
+  mapImagePath,
+  type MapBox,
+  type MapPoint,
+  type MapView,
+} from '@/lib/rag/map-images';
 import { ROOM_KEY_VERSION, findRoomKeyText } from './room-key';
 
 /** Every name the campaign's maps go by (as played and as scanned), for recognising each level's section in the module. */
@@ -75,6 +81,12 @@ export interface MapPosition {
   entry?: string;
   /** The lookup version that found entry; an entry from an older version is looked up again. */
   entryVersion?: number;
+  /**
+   * The connected rooms' entry openings (room key → text), saved on the first
+   * turn in a room so later turns there don't look them up again. Same
+   * version rule as entry.
+   */
+  neighborEntries?: Record<string, string>;
 }
 
 interface MapRow {
@@ -120,7 +132,11 @@ function toPoint(value: unknown): MapPoint | null {
 
 function toRoomRecord(row: MapRow, map: PlayMap): MapRoomRecord | null {
   const m = row.metadata;
-  if (typeof m.mapLabel !== 'string' || typeof m.roomKey !== 'string' || typeof m.title !== 'string') {
+  if (
+    typeof m.mapLabel !== 'string' ||
+    typeof m.roomKey !== 'string' ||
+    typeof m.title !== 'string'
+  ) {
     return null;
   }
   const pageNumber = Number(m.pageNumber);
@@ -154,12 +170,17 @@ async function loadScanInfo(
     .eq('campaign_id', campaignId);
   // Before the map_links column exists: play every map on its own.
   const rows: ScanRow[] = withLinks.error
-    ? (((await supabase.from('module_map_scans').select('file_name, created_at').eq('campaign_id', campaignId))
-        .data ?? []) as ScanRow[])
+    ? (((
+        await supabase
+          .from('module_map_scans')
+          .select('file_name, created_at')
+          .eq('campaign_id', campaignId)
+      ).data ?? []) as ScanRow[])
     : ((withLinks.data ?? []) as ScanRow[]);
   for (const row of rows) {
     uploadedAt.set(row.file_name, row.created_at);
-    if (typeof row.map_links === 'object' && row.map_links !== null) links[row.file_name] = row.map_links as MapLinks;
+    if (typeof row.map_links === 'object' && row.map_links !== null)
+      links[row.file_name] = row.map_links as MapLinks;
   }
   return { uploadedAt, links };
 }
@@ -212,12 +233,19 @@ export function inPlayMatches<T extends { metadata: Record<string, unknown> }>(
   matches: T[]
 ): T[] {
   if (maps === null) return matches;
-  return matches.filter((m) => m.metadata?.category !== 'map_layout' || isMapRowInPlay(maps, m.metadata));
+  return matches.filter(
+    (m) => m.metadata?.category !== 'map_layout' || isMapRowInPlay(maps, m.metadata)
+  );
 }
 
 /** The play map a saved position is on, or undefined. */
-export function mapOfPosition(maps: CampaignMap[], position: MapPosition | null): CampaignMap | undefined {
-  return position ? ((playMapOfPosition(maps, position) as CampaignMap | null) ?? undefined) : undefined;
+export function mapOfPosition(
+  maps: CampaignMap[],
+  position: MapPosition | null
+): CampaignMap | undefined {
+  return position
+    ? ((playMapOfPosition(maps, position) as CampaignMap | null) ?? undefined)
+    : undefined;
 }
 
 /** Every room of a play map. Where two of its sources have a room number, the newer one's room is used. */
@@ -262,7 +290,10 @@ export async function findMapRoom(
   maps?: CampaignMap[]
 ): Promise<{ room: MapRoomRecord; neighbors: MapRoomRecord[] } | null> {
   const known = maps ?? (await listCampaignMaps(campaignId));
-  const label = matchMapLabel(requestedMap, known.map((m) => m.mapLabel));
+  const label = matchMapLabel(
+    requestedMap,
+    known.map((m) => m.mapLabel)
+  );
   const map = label ? known.find((m) => m.mapLabel === label) : undefined;
   if (!map) return null;
 
@@ -272,7 +303,9 @@ export async function findMapRoom(
   if (!room) return null;
 
   const neighborKeys = new Set(room.connectsTo.map(normalizeRoomKey));
-  const neighbors = rooms.filter((r) => r !== room && neighborKeys.has(normalizeRoomKey(r.roomKey)));
+  const neighbors = rooms.filter(
+    (r) => r !== room && neighborKeys.has(normalizeRoomKey(r.roomKey))
+  );
   return { room, neighbors };
 }
 
@@ -284,7 +317,9 @@ export async function getMapPosition(campaignId: string): Promise<MapPosition | 
     .eq('id', campaignId)
     .maybeSingle();
   const value = data?.current_map_position as MapPosition | null | undefined;
-  return value && typeof value.mapLabel === 'string' && typeof value.roomKey === 'string' ? value : null;
+  return value && typeof value.mapLabel === 'string' && typeof value.roomKey === 'string'
+    ? value
+    : null;
 }
 
 /** Longest saved spot name; the Game Master's labels are a few words. */
@@ -318,15 +353,20 @@ export async function saveMapPosition(
 }
 
 /**
- * Adds a looked-up room entry to the saved position, unless the party has
- * moved since it was read (the saved time no longer matches). Best effort.
+ * Adds looked-up entries (the room's own, the connected rooms' openings) to
+ * the saved position, unless the party has moved since it was read (the saved
+ * time no longer matches). Best effort.
  */
-async function saveRoomEntry(campaignId: string, position: MapPosition, entry: string): Promise<void> {
+async function saveRoomEntries(
+  campaignId: string,
+  position: MapPosition,
+  found: { entry?: string; neighborEntries?: Record<string, string> }
+): Promise<void> {
   try {
     const supabase = await createClient();
     const { error } = await supabase
       .from('campaigns')
-      .update({ current_map_position: { ...position, entry, entryVersion: ROOM_KEY_VERSION } })
+      .update({ current_map_position: { ...position, ...found, entryVersion: ROOM_KEY_VERSION } })
       .eq('id', campaignId)
       .eq('current_map_position->>updatedAt', position.updatedAt);
     if (error) console.warn('[map-rooms] Failed to save the room entry:', error.message);
@@ -358,28 +398,87 @@ export const ROOM_KEY_HEADING =
   "The module's own entry for this room (canon: describe what the party can see from it, and reveal hidden " +
   'things, secrets and treasure only as play uncovers them):';
 
+export const NEIGHBOR_ENTRY_NOTE =
+  "Complete module entry (the module's own text, so a move here can be described without looking " +
+  'it up; canon, with hidden things revealed only as play uncovers them):';
+
+export const NEIGHBOR_OPENING_NOTE =
+  "Opening of the module entry (cut short: if the party moves here, call updateLocation before " +
+  'describing the room, for the whole entry):';
+
+export const NEIGHBOR_NO_ENTRY_NOTE =
+  'No module entry is included for this room: if the party moves here, call updateLocation before ' +
+  'describing it.';
+
+/** Most connected rooms whose module entries come with the position, and how much of each. */
+export const MAX_NEIGHBOR_ENTRIES = 6;
+const NEIGHBOR_ENTRY_CHARS = 1_500;
+/**
+ * How long a turn waits for the connected rooms' entries. Lookups still
+ * running then finish in the background (and are cached), so they are there
+ * on a later turn; this turn goes on without them.
+ */
+export const NEIGHBOR_LOOKUP_MS = 1_500;
+
+/** An entry's opening, as given for a connected room. */
+function entryOpening(entry: string): string {
+  return entry.length > NEIGHBOR_ENTRY_CHARS ? `${entry.slice(0, NEIGHBOR_ENTRY_CHARS)}…` : entry;
+}
+
+/** Whether an opening holds the whole entry (a cut one, here or in the lookup, ends in "…"). */
+export function isWholeEntry(opening: string): boolean {
+  return !opening.endsWith('…');
+}
+
+/** The connected rooms given with their whole entry, for MapContext.describedNeighbors. */
+export function wholeNeighbors(
+  mapLabel: string | undefined,
+  neighborEntries: Map<string, string>
+): MapContext['describedNeighbors'] {
+  const entries = Object.fromEntries(
+    [...neighborEntries].filter(([, entry]) => isWholeEntry(entryOpening(entry)))
+  );
+  return mapLabel && Object.keys(entries).length > 0 ? { mapLabel, entries } : null;
+}
+
+/** The value, or undefined if it isn't ready within ms. */
+export function within<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 /**
  * The party's current room (or the room they are beside, in an unnumbered
  * entrance or corridor), the module's own entry for it when found, and the
- * rooms it connects to, for the prompt.
+ * rooms it connects to with their own entries' openings, for the prompt.
  */
 export function formatPosition(
   room: MapRoomRecord,
   neighbors: MapRoomRecord[],
   beside = false,
   spot?: string,
-  keyText?: string | null
+  keyText?: string | null,
+  neighborEntries: Map<string, string> = new Map()
 ): string {
   const where = beside
     ? `The party is in an unnumbered spot (an entrance, corridor or junction) beside Room ${room.roomKey} on ` +
       `${room.mapLabel}, not inside the room${spot ? `: ${spot}` : ''}. Find that spot on the map picture ` +
-      'around the room (the red circle marks the room\'s number, not the spot).'
+      "around the room (the red circle marks the room's number, not the spot)."
     : `The party is in Room ${room.roomKey} on ${room.mapLabel}.`;
   const lines = [where];
   if (keyText) lines.push('', ROOM_KEY_HEADING, '', keyText);
   lines.push('', SCAN_NOTES_HEADING, '', room.content);
   if (neighbors.length > 0) {
-    lines.push('', 'Connected rooms on the same map:', '', neighbors.map((n) => n.content).join('\n\n'));
+    const described = neighbors.map((n) => {
+      const entry = neighborEntries.get(normalizeRoomKey(n.roomKey));
+      if (!entry) return `${n.content}\n\n${NEIGHBOR_NO_ENTRY_NOTE}`;
+      const opening = entryOpening(entry);
+      return `${n.content}\n\n${isWholeEntry(opening) ? NEIGHBOR_ENTRY_NOTE : NEIGHBOR_OPENING_NOTE}\n${opening}`;
+    });
+    lines.push('', 'Connected rooms on the same map:', '', described.join('\n\n'));
   }
   return lines.join('\n');
 }
@@ -398,10 +497,15 @@ export async function roomMapView(
   includeLegend = true
 ): Promise<MapView | null> {
   const supabase = await createClient();
-  return loadMapView(supabase, mapImagePath(userId, campaignId, room.fileName, room.pageNumber), room.position, {
-    legend: includeLegend ? room.legendBox : null,
-    mark: room.position,
-  });
+  return loadMapView(
+    supabase,
+    mapImagePath(userId, campaignId, room.fileName, room.pageNumber),
+    room.position,
+    {
+      legend: includeLegend ? room.legendBox : null,
+      mark: room.position,
+    }
+  );
 }
 
 /** A whole map page's saved image, or null if it has none. */
@@ -446,12 +550,16 @@ export async function regionMapView(
   const known = maps.map((m) => m.mapLabel).join('; ') || 'none';
   let map: CampaignMap | undefined;
   if (requestedMap?.trim()) {
-    const label = matchMapLabel(requestedMap, maps.map((m) => m.mapLabel));
+    const label = matchMapLabel(
+      requestedMap,
+      maps.map((m) => m.mapLabel)
+    );
     map = label ? maps.find((m) => m.mapLabel === label) : undefined;
     if (!map) return { note: `No map matches "${requestedMap}". Known maps: ${known}.` };
   } else {
     map = mapOfPosition(maps, await getMapPosition(campaignId));
-    if (!map) return { note: `The party has no saved map position; pass map_label. Known maps: ${known}.` };
+    if (!map)
+      return { note: `The party has no saved map position; pass map_label. Known maps: ${known}.` };
   }
 
   const rooms = roomKeys.length > 0 ? await fetchRoomsOnMap(campaignId, map) : [];
@@ -468,7 +576,8 @@ export async function regionMapView(
   const missing: string[] = [];
   const otherSheet: string[] = [];
   for (const { key, room } of requested) {
-    if (room && (room.fileName !== fileName || room.pageNumber !== pageNumber)) otherSheet.push(key);
+    if (room && (room.fileName !== fileName || room.pageNumber !== pageNumber))
+      otherSheet.push(key);
     else if (room?.position) found.push(room);
     else missing.push(key);
   }
@@ -482,7 +591,10 @@ export async function regionMapView(
     found.length > 0 && missing.length === 0 ? found.map((r) => r.position!) : null,
     { legend: source?.legendBox ?? null }
   );
-  if (!view) return { note: `${map.mapLabel} has no saved map image. Re-scan maps on the module to add it.` };
+  if (!view)
+    return {
+      note: `${map.mapLabel} has no saved map image. Re-scan maps on the module to add it.`,
+    };
   return {
     mapLabel: map.mapLabel,
     roomKeys: found.map((r) => r.roomKey),
@@ -500,6 +612,12 @@ export interface MapContext {
   currentPosition: string;
   /** The map around the party's room, shown to the Game Master with the player's message. */
   currentView: { mapLabel: string; roomKey: string; view: MapView } | null;
+  /**
+   * The connected rooms whose whole module entry is in the prompt (room key →
+   * entry), on the party's map: a move into one can be described before it is
+   * recorded, in one model call. Null when there are none.
+   */
+  describedNeighbors: { mapLabel: string; entries: Record<string, string> } | null;
 }
 
 /**
@@ -511,8 +629,18 @@ export interface MapContext {
  * asks for it on a session's first turn; a move (updateLocation) brings it
  * again, so later turns skip it and stay a little cheaper.
  */
-export async function fetchMapContext(campaignId: string, userId: string, includeLegend = true): Promise<MapContext> {
-  const empty: MapContext = { maps: [], knownMaps: '', currentPosition: '', currentView: null };
+export async function fetchMapContext(
+  campaignId: string,
+  userId: string,
+  includeLegend = true
+): Promise<MapContext> {
+  const empty: MapContext = {
+    maps: [],
+    knownMaps: '',
+    currentPosition: '',
+    currentView: null,
+    describedNeighbors: null,
+  };
   try {
     const maps = await loadCampaignMaps(campaignId);
     if (maps === null) return { ...empty, maps: null };
@@ -523,32 +651,95 @@ export async function fetchMapContext(campaignId: string, userId: string, includ
     const position = await getMapPosition(campaignId);
     const savedMap = mapOfPosition(maps, position);
     const found =
-      position && savedMap ? await findMapRoom(campaignId, savedMap.mapLabel, position.roomKey, [savedMap]) : null;
+      position && savedMap
+        ? await findMapRoom(campaignId, savedMap.mapLabel, position.roomKey, [savedMap])
+        : null;
     // The room's own module entry: saved with the position on a move, looked
     // up otherwise. Not given when the party is only beside the room.
-    const savedEntry = position?.entry && position.entryVersion === ROOM_KEY_VERSION ? position.entry : null;
-    const keyLookup =
-      !found || position?.beside
+    const current = position?.entryVersion === ROOM_KEY_VERSION;
+    const savedEntry = current && position?.entry ? position.entry : null;
+    const inRoom = !!found && !position?.beside;
+    const keyLookup: Promise<string | null | undefined> =
+      !found || !inRoom
         ? Promise.resolve(null)
         : savedEntry
           ? Promise.resolve(savedEntry)
-          : findRoomKeyText(campaignId, found.room, levelLabelsOf(maps)).then((entry) => {
-              // Saved with the position, so later turns don't look it up again.
-              if (entry && position) void saveRoomEntry(campaignId, position, entry);
-              return entry;
-            });
-    const [view, keyText] = found
-      ? await Promise.all([roomMapView(userId, campaignId, found.room, includeLegend), keyLookup])
-      : [null, null];
+          : findRoomKeyText(campaignId, found.room, levelLabelsOf(maps));
+    // The connected rooms' entry openings too, so the Game Master can describe
+    // a move into one without a lookup first: saved with the position after
+    // the first turn in a room, otherwise looked up in parallel within a time
+    // limit. Not given when the party is only beside a room.
+    const savedNeighbors = current ? position?.neighborEntries : undefined;
+    type NeighborLookup = { entries: Record<string, string>; complete: boolean };
+    const neighborLookup: Promise<NeighborLookup | undefined> =
+      !found || !inRoom
+        ? Promise.resolve({ entries: {}, complete: false })
+        : savedNeighbors
+          ? Promise.resolve({ entries: savedNeighbors, complete: false })
+          : within(
+              Promise.all(
+                found.neighbors.slice(0, MAX_NEIGHBOR_ENTRIES).map(async (n) => {
+                  const entry = await findRoomKeyText(campaignId, n, levelLabelsOf(maps));
+                  return [normalizeRoomKey(n.roomKey), entry] as const;
+                })
+              ).then((pairs) => ({
+                entries: Object.fromEntries(
+                  pairs.flatMap(([key, entry]) =>
+                    entry ? [[key, entryOpening(entry)] as const] : []
+                  )
+                ),
+                // Saved even if a lookup failed: that room is then shown with
+                // no entry ("look it up first"), so a move there takes the
+                // usual two calls, rather than every turn here waiting on a
+                // lookup that keeps failing.
+                complete: true,
+              })),
+              NEIGHBOR_LOOKUP_MS
+            );
+    const [view, keyText, neighborResult] = found
+      ? await Promise.all([
+          roomMapView(userId, campaignId, found.room, includeLegend),
+          keyLookup,
+          neighborLookup,
+        ])
+      : [null, null, undefined];
+    const neighbors = neighborResult?.entries;
+
+    // Saved with the position, so later turns in this room don't look them
+    // up again. The neighbours are saved once their lookups finished within
+    // the time limit (otherwise they finish in the background, cached, and
+    // are saved on a later turn).
+    if (inRoom && position) {
+      const neighborsDone = neighborResult?.complete
+        ? { neighborEntries: neighborResult.entries }
+        : {};
+      const toSave = { ...(keyText && !savedEntry ? { entry: keyText } : {}), ...neighborsDone };
+      if (Object.keys(toSave).length > 0) {
+        const kept = savedEntry ? { entry: savedEntry } : { entry: undefined };
+        const keptNeighbors = savedNeighbors
+          ? { neighborEntries: savedNeighbors }
+          : { neighborEntries: undefined };
+        void saveRoomEntries(campaignId, { ...position, ...kept, ...keptNeighbors }, toSave);
+      }
+    }
+    const neighborEntries = new Map(Object.entries(neighbors ?? {}));
 
     return {
       maps,
       knownMaps: formatKnownMaps(maps),
       currentPosition: found
-        ? formatPosition(found.room, found.neighbors, position?.beside === true, position?.spot, keyText)
+        ? formatPosition(
+            found.room,
+            found.neighbors,
+            position?.beside === true,
+            position?.spot,
+            keyText,
+            neighborEntries
+          )
         : '',
       currentView:
         found && view ? { mapLabel: found.room.mapLabel, roomKey: found.room.roomKey, view } : null,
+      describedNeighbors: wholeNeighbors(found?.room.mapLabel, neighborEntries),
     };
   } catch (err) {
     console.warn('[map-rooms] Failed to load map context:', err);
