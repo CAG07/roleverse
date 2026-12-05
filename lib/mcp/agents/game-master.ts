@@ -25,6 +25,7 @@ import {
   type MapContext,
 } from '../tools/map-rooms';
 import { fetchMapChangeNotes, formatUploadDate, uploadDateOf } from '../tools/module-canon';
+import { createLabelStripper } from '@/lib/sessions/agent-label';
 import { displayFileName } from '@/lib/rag/map-links';
 import type { MapView } from '@/lib/rag/map-images';
 import type { UpdateLocationInput } from '../tools/update-location';
@@ -1195,6 +1196,22 @@ async function executeToolBlock(
 /** How much of the recent conversation joins the player's message in the past-session search. */
 const PAST_SESSION_QUERY_HISTORY_CHARS = 1_000;
 
+/** Runs one of a turn's lookups and records how long it took, for the timing log. */
+function timed<T>(times: Record<string, number>, label: string, work: Promise<T>): Promise<T> {
+  const start = Date.now();
+  return work.finally(() => {
+    times[label] = Date.now() - start;
+  });
+}
+
+/** "map 610, module search 420, …", slowest first. */
+function formatTimes(times: Record<string, number>): string {
+  return Object.entries(times)
+    .sort((a, b) => b[1] - a[1])
+    .map(([label, ms]) => `${label} ${ms}`)
+    .join(', ');
+}
+
 /**
  * Gathers everything the Game Master needs for one turn and lays out the
  * request: cached system blocks, the full cached history, then this turn's
@@ -1214,6 +1231,8 @@ async function prepareGameMasterRequest(
     .join(' ')
     .slice(-PAST_SESSION_QUERY_HISTORY_CHARS);
 
+  const lookupTimes: Record<string, number> = {};
+  const lookupsStarted = Date.now();
   const [
     previousSummary,
     chronicleSessions,
@@ -1225,25 +1244,33 @@ async function prepareGameMasterRequest(
     mapContext,
     mapChangeNotes,
   ] = await Promise.all([
-      fetchPreviousEndedSessionSummary(context.campaignId),
-      fetchChronicleSessions(context.campaignId),
-      fetchCampaignNpcs(context.campaignId),
-      fetchCampaignCharacters(context.campaignId),
-      fetchModuleDescription(context.campaignId),
-      searchCampaignPriorityContent(message, {
-        campaignId: context.campaignId,
-        sourceTypes: ['user_pdf'],
-        matchCount: 8,
-      }),
-      searchCampaignPriorityContent(`${recentForSearch} ${message}`.trim(), {
-        campaignId: context.campaignId,
-        sourceTypes: [SESSION_LOG_SOURCE],
-        matchCount: 5,
-      }),
+      timed(lookupTimes, 'last session', fetchPreviousEndedSessionSummary(context.campaignId)),
+      timed(lookupTimes, 'chronicle', fetchChronicleSessions(context.campaignId)),
+      timed(lookupTimes, 'npcs', fetchCampaignNpcs(context.campaignId)),
+      timed(lookupTimes, 'characters', fetchCampaignCharacters(context.campaignId)),
+      timed(lookupTimes, 'module info', fetchModuleDescription(context.campaignId)),
+      timed(
+        lookupTimes,
+        'module search',
+        searchCampaignPriorityContent(message, {
+          campaignId: context.campaignId,
+          sourceTypes: ['user_pdf'],
+          matchCount: 8,
+        })
+      ),
+      timed(
+        lookupTimes,
+        'past sessions',
+        searchCampaignPriorityContent(`${recentForSearch} ${message}`.trim(), {
+          campaignId: context.campaignId,
+          sourceTypes: [SESSION_LOG_SOURCE],
+          matchCount: 5,
+        })
+      ),
       // The room picture comes every turn; its legend only on a session's
       // first turn (a move brings it again through updateLocation).
-      fetchMapContext(context.campaignId, context.userId, conversationHistory.length === 0),
-      fetchMapChangeNotes(context.campaignId),
+      timed(lookupTimes, 'map', fetchMapContext(context.campaignId, context.userId, conversationHistory.length === 0)),
+      timed(lookupTimes, 'map change notes', fetchMapChangeNotes(context.campaignId)),
     ]);
 
   const recentText = [
@@ -1273,7 +1300,8 @@ async function prepareGameMasterRequest(
     userTurnContent(message, mapContext.currentView)
   );
 
-  return { systemPrompt, tools: buildToolList(), messages, allNpcs, allCharacters, moduleMatches };
+  const lookups = `lookups ${Date.now() - lookupsStarted}ms (${formatTimes(lookupTimes)})`;
+  return { systemPrompt, tools: buildToolList(), messages, allNpcs, allCharacters, moduleMatches, lookups };
 }
 
 // ---------------------------------------------------------------------------
@@ -1291,7 +1319,7 @@ export async function* streamGameMasterAgent(
 
   const client = new Anthropic({ apiKey });
 
-  const { systemPrompt, tools, messages, allNpcs, allCharacters, moduleMatches } =
+  const { systemPrompt, tools, messages, allNpcs, allCharacters, moduleMatches, lookups } =
     await prepareGameMasterRequest(message, context, conversationHistory, partyContext);
 
   let fullContent = '';
@@ -1299,8 +1327,13 @@ export async function* streamGameMasterAgent(
   const mcpToolResults: MCPToolResult[] = [];
   const flaggedNpcs: FlaggedNpc[] = [];
   const flaggedHpChanges: FlaggedHpChange[] = [];
+  // Per model call: time to its first text (thinking comes before it), its
+  // whole time, and the tools it asked for. Logged once per reply.
+  const roundTimes: string[] = [];
 
   for (let rounds = 0; ; rounds++) {
+    const roundStarted = Date.now();
+    let firstText: number | null = null;
     const stream = client.messages.stream({
       model: MODEL,
       max_tokens: MAX_TOKENS,
@@ -1311,22 +1344,38 @@ export async function* streamGameMasterAgent(
       messages,
     });
 
+    // Each model call can start with a label copied from the history; a
+    // reply continuing after a tool call is stripped too, not just the first.
+    const labels = createLabelStripper();
     for await (const event of stream) {
       if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
-        yield event.delta.text;
-        fullContent += event.delta.text;
+        firstText ??= Date.now();
+        const text = labels.push(event.delta.text);
+        if (text) {
+          yield text;
+          fullContent += text;
+        }
       }
+    }
+    const heldBack = labels.flush();
+    if (heldBack) {
+      yield heldBack;
+      fullContent += heldBack;
     }
 
     const finalMsg = await stream.finalMessage();
     logCacheUsage(finalMsg.usage);
-    if (finalMsg.stop_reason !== 'tool_use' || rounds >= MAX_TOOL_ROUNDS) break;
-
     const toolUseBlocks = finalMsg.content.filter(
       (block): block is Anthropic.Messages.ToolUseBlock => block.type === 'tool_use'
     );
-    const toolResultBlocks: Anthropic.Messages.ToolResultBlockParam[] = [];
+    roundTimes.push(
+      `call ${rounds + 1}: first text ${firstText ? `${firstText - roundStarted}ms` : 'none'}, ` +
+        `${Date.now() - roundStarted}ms total${toolUseBlocks.length > 0 ? `, tools ${toolUseBlocks.map((b) => b.name).join('+')}` : ''}`
+    );
+    if (finalMsg.stop_reason !== 'tool_use' || rounds >= MAX_TOOL_ROUNDS) break;
 
+    const toolResultBlocks: Anthropic.Messages.ToolResultBlockParam[] = [];
+    const toolsStarted = Date.now();
     for (const block of toolUseBlocks) {
       toolResultBlocks.push(
         await executeToolBlock(
@@ -1342,9 +1391,12 @@ export async function* streamGameMasterAgent(
       );
     }
 
+    roundTimes.push(`running tools ${Date.now() - toolsStarted}ms`);
+
     messages.push({ role: 'assistant', content: finalMsg.content });
     messages.push({ role: 'user', content: toolResultBlocks });
   }
+  console.info(`[timing] game master: ${lookups}; ${roundTimes.join('; ')}`);
 
   return {
     content: fullContent,
