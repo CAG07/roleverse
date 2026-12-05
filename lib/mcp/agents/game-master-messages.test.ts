@@ -19,11 +19,12 @@ type Block = Parameters<typeof earlyEndEntry>[0][number];
 const text = (t: string): Block => ({ type: 'text', text: t, citations: null }) as Block;
 const tool = (name: string, input: object, id = name): Block =>
   ({ type: 'tool_use', id, name, input }) as Block;
-const REPLY = 'You step through the archway into a hexagonal room. '.repeat(5).trim();
-const DESCRIBED = {
-  mapLabel: 'Entrance Level (EL)',
-  entries: { '12': '12. This hexagonal room...' },
-};
+const ENTRY = '12. This hexagonal room is decorated with a mosaic of a silver dragon.';
+const REPLY =
+  'You step through the archway into a hexagonal chamber. Underfoot, a mosaic shows a silver ' +
+  'dragon coiled around a great tower, its scales picked out in pale tiles. Dust lies thick on ' +
+  'the floor, and the air is still and cold. Two doors lead on, east and north.';
+const DESCRIBED = { mapLabel: 'Entrance Level (EL)', entries: { '12': ENTRY } };
 
 describe('earlyEndEntry', () => {
   it('ends a finished reply that records a move to a described connected room at its end', () => {
@@ -32,8 +33,23 @@ describe('earlyEndEntry', () => {
         [text(REPLY), tool('updateLocation', { location_label: 'room 12', room_key: '12' })],
         DESCRIBED
       )
-    ).toBe('12. This hexagonal room...');
-    expect(earlyEndEntry([text(REPLY), tool('flagNpc', { name: 'Ruger' })], DESCRIBED)).toBeNull();
+    ).toBe(ENTRY);
+  });
+
+  it("doesn't take a transition paragraph, or flags alone, for a finished reply", () => {
+    const transition =
+      'You gather your gear, check your torches, and push the heavy oak door open. It groans on ' +
+      'rusted hinges as you step into the darkness beyond. The air changes at once, colder and ' +
+      'stiller, and your footsteps echo away from you.';
+    expect(
+      earlyEndEntry(
+        [text(transition), tool('updateLocation', { location_label: 'x', room_key: '12' })],
+        DESCRIBED
+      )
+    ).toBeUndefined();
+    expect(
+      earlyEndEntry([text(REPLY), tool('flagNpc', { name: 'Ruger' })], DESCRIBED)
+    ).toBeUndefined();
   });
 
   it('makes the second call otherwise', () => {

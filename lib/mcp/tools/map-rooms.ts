@@ -688,8 +688,11 @@ export async function fetchMapContext(
                     entry ? [[key, entryOpening(entry)] as const] : []
                   )
                 ),
-                // A failed lookup (undefined) isn't "no entry": try it again later.
-                complete: pairs.every(([, entry]) => entry !== undefined),
+                // Saved even if a lookup failed: that room is then shown with
+                // no entry ("look it up first"), so a move there takes the
+                // usual two calls, rather than every turn here waiting on a
+                // lookup that keeps failing.
+                complete: true,
               })),
               NEIGHBOR_LOOKUP_MS
             );
@@ -703,8 +706,9 @@ export async function fetchMapContext(
     const neighbors = neighborResult?.entries;
 
     // Saved with the position, so later turns in this room don't look them
-    // up again. The neighbours are saved only when every lookup finished in
-    // time and none failed.
+    // up again. The neighbours are saved once their lookups finished within
+    // the time limit (otherwise they finish in the background, cached, and
+    // are saved on a later turn).
     if (inRoom && position) {
       const neighborsDone = neighborResult?.complete
         ? { neighborEntries: neighborResult.entries }

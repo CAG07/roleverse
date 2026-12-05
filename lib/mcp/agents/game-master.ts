@@ -86,17 +86,20 @@ const FINISHED_REPLY = /[.!?…"'”’*_)\]]$/;
  * - every tool only records something, and every tool call comes after all
  *   of the text (recorded at the end, not mid-reply);
  * - the text is a real, finished reply, not an opening line before a move;
- * - a move (at most one) goes to a connected room on the party's map whose
- *   whole module entry was in the prompt, and isn't beside a room or to
- *   another level.
- * Returns the moved-to room's entry (null when there's no move), or
- * undefined when a second model call is needed. The tools' results are
- * checked too (resultsAllowEarlyEnd) before the reply ends.
+ * - there is exactly one move, to a connected room on the party's map whose
+ *   whole module entry was in the prompt, not beside a room or to another
+ *   level;
+ * - the text describes that room: it uses words from the room's entry (a
+ *   transition paragraph written before the move doesn't).
+ * `described` must be the rooms around the party's position when the turn
+ * began: only the turn's first model call qualifies.
+ * Returns the moved-to room's entry, or undefined when a second model call
+ * is needed. The tools' results are checked too (resultsAllowEarlyEnd).
  */
 export function earlyEndEntry(
   content: Anthropic.Messages.ContentBlock[],
   described: MapContext['describedNeighbors']
-): string | null | undefined {
+): string | undefined {
   const tools = content.filter((b): b is Anthropic.Messages.ToolUseBlock => b.type === 'tool_use');
   if (tools.length === 0 || !tools.every((t) => RECORDING_TOOLS.has(t.name))) return undefined;
   const firstTool = content.findIndex((b) => b.type === 'tool_use');
@@ -110,13 +113,57 @@ export function earlyEndEntry(
   if (text.length < MIN_REPLY_BEFORE_RECORDING || !FINISHED_REPLY.test(text)) return undefined;
 
   const moves = tools.filter((t) => t.name === 'updateLocation');
-  if (moves.length === 0) return null;
-  if (moves.length > 1 || !described) return undefined;
+  if (moves.length !== 1 || !described) return undefined;
   const move = moves[0].input as UpdateLocationInput;
   if (!move.room_key?.trim() || move.level_change || move.beside_room) return undefined;
   const sameMap = (label: string) => label.trim().toLowerCase() === described.mapLabel.trim().toLowerCase();
   if (move.map_label?.trim() && !sameMap(move.map_label)) return undefined;
-  return described.entries[normalizeRoomKey(move.room_key)];
+  const entry = described.entries[normalizeRoomKey(move.room_key)];
+  return entry && describesEntry(text, entry) ? entry : undefined;
+}
+
+/** Words that say nothing about a particular room. */
+const COMMON_WORDS = new Set([
+  'monster', 'monsters', 'treasure', 'through', 'around', 'should', 'player', 'players', 'character',
+  'characters', 'before', 'nothing', 'another', 'inside', 'within', 'anyone', 'something',
+]);
+
+/**
+ * Whether a reply describes a room: it uses at least two of the room
+ * entry's distinctive words (six letters or more), or all of them when the
+ * entry has fewer.
+ */
+export function describesEntry(reply: string, entry: string): boolean {
+  const words = (s: string) => new Set((s.toLowerCase().match(/[a-z]{6,}/g) ?? []).filter((w) => !COMMON_WORDS.has(w)));
+  const fromEntry = words(entry);
+  const inReply = words(reply);
+  const shared = [...fromEntry].filter((w) => inReply.has(w)).length;
+  return shared >= Math.min(2, fromEntry.size) && fromEntry.size > 0;
+}
+
+/**
+ * Runs a model call's tools. With a move that can only be recorded
+ * (knownEntry, see earlyEndEntry), the other tools run first and the move is
+ * recorded only if they all succeeded; otherwise it runs in full, map picture
+ * and module search included, for the second model call. Results come back
+ * in the order the tools were asked for.
+ */
+async function runToolBlocks(
+  blocks: Anthropic.Messages.ToolUseBlock[],
+  knownEntry: string | undefined,
+  run: (block: Anthropic.Messages.ToolUseBlock, knownEntry?: string) => Promise<Anthropic.Messages.ToolResultBlockParam>
+): Promise<Anthropic.Messages.ToolResultBlockParam[]> {
+  const order =
+    knownEntry === undefined
+      ? blocks
+      : [...blocks.filter((b) => b.name !== 'updateLocation'), ...blocks.filter((b) => b.name === 'updateLocation')];
+  const results = new Map<string, Anthropic.Messages.ToolResultBlockParam>();
+  for (const block of order) {
+    const othersOk = [...results.values()].every((r) => !r.is_error);
+    const recordOnly = block.name === 'updateLocation' && othersOk ? knownEntry : undefined;
+    results.set(block.id, await run(block, recordOnly));
+  }
+  return blocks.map((b) => results.get(b.id)!);
 }
 
 /**
@@ -675,8 +722,9 @@ function buildGameMasterSystem(
     '  short label for where they now are, composed in your own words. Do not call it when they',
     '  act where they already are (a roll, a search, trying a door that stays shut): their',
     '  position and its map picture are already in this turn. When they step into a connected',
-    "  room listed with their position, that room's module entry is already there: describe it",
-    '  first and call updateLocation at the very end of your reply, after the text. When they enter a',
+    "  room listed with their position with its complete module entry, that entry is already there:",
+    '  describe it first and call updateLocation at the very end of your reply, after the text; for',
+    '  any other room, call updateLocation first and describe it from what it returns. When they enter a',
     '  numbered or lettered room on one of the Known Maps below, also pass room_key exactly as',
     '  listed there (and map_label with level_change only when stairs or similar took them to a',
     '  different level), so the room is looked up exactly and saved as their position. In an',
@@ -1506,26 +1554,25 @@ export async function* streamGameMasterAgent(
     );
     if (finalMsg.stop_reason !== 'tool_use' || rounds >= MAX_TOOL_ROUNDS) break;
 
-    // A finished reply that only records things at its end (a move into a
-    // connected room already described, say) needs no second model call.
-    const knownEntry = roundText > 0 ? earlyEndEntry(finalMsg.content, describedNeighbors) : undefined;
-    const toolResultBlocks: Anthropic.Messages.ToolResultBlockParam[] = [];
+    // A finished reply that ends by recording a move into a connected room
+    // it has described needs no second model call. Only on the turn's first
+    // call: the described rooms are those around where the turn began.
+    const knownEntry =
+      rounds === 0 && roundText > 0 ? earlyEndEntry(finalMsg.content, describedNeighbors) : undefined;
     const toolsStarted = Date.now();
-    for (const block of toolUseBlocks) {
-      toolResultBlocks.push(
-        await executeToolBlock(
-          block,
-          context,
-          mcpToolCalls,
-          mcpToolResults,
-          allNpcs,
-          flaggedNpcs,
-          allCharacters,
-          flaggedHpChanges,
-          knownEntry ?? undefined
-        )
-      );
-    }
+    const toolResultBlocks = await runToolBlocks(toolUseBlocks, knownEntry, (block, recordOnly) =>
+      executeToolBlock(
+        block,
+        context,
+        mcpToolCalls,
+        mcpToolResults,
+        allNpcs,
+        flaggedNpcs,
+        allCharacters,
+        flaggedHpChanges,
+        recordOnly
+      )
+    );
 
     roundTimes.push(`running tools ${Date.now() - toolsStarted}ms`);
 
@@ -1587,24 +1634,21 @@ export async function runGameMasterAgent(
     const toolUseBlocks = response.content.filter(
       (block): block is Anthropic.Messages.ToolUseBlock => block.type === 'tool_use'
     );
-    const knownEntry = earlyEndEntry(response.content, describedNeighbors);
-    const toolResultBlocks: Anthropic.Messages.ToolResultBlockParam[] = [];
-
-    for (const block of toolUseBlocks) {
-      toolResultBlocks.push(
-        await executeToolBlock(
-          block,
-          context,
-          mcpToolCalls,
-          mcpToolResults,
-          allNpcs,
-          flaggedNpcs,
-          allCharacters,
-          flaggedHpChanges,
-          knownEntry ?? undefined
-        )
-      );
-    }
+    // Only the turn's first call (see the streaming loop).
+    const knownEntry = rounds === 1 ? earlyEndEntry(response.content, describedNeighbors) : undefined;
+    const toolResultBlocks = await runToolBlocks(toolUseBlocks, knownEntry, (block, recordOnly) =>
+      executeToolBlock(
+        block,
+        context,
+        mcpToolCalls,
+        mcpToolResults,
+        allNpcs,
+        flaggedNpcs,
+        allCharacters,
+        flaggedHpChanges,
+        recordOnly
+      )
+    );
 
     // A finished reply that only recorded things at its end: done.
     if (knownEntry !== undefined && resultsAllowEarlyEnd(toolUseBlocks, toolResultBlocks)) break;
