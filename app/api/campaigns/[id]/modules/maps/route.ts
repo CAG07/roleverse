@@ -21,6 +21,7 @@ import {
   listMapScans,
   nextUnreadPage,
   recordPageResult,
+  scanNeedsRestart,
 } from '@/lib/rag/map-scans';
 import { authAndCampaign, downloadModuleFile } from '@/lib/campaigns/module-file-access';
 import { consumeAiQuota, isAiQuotaExhausted, quotaExceededMessage, quotaExceededResponse } from '@/lib/usage/quota';
@@ -34,6 +35,7 @@ type RouteParams = { params: Promise<{ id: string }> };
 export const maxDuration = 300;
 
 const BUSY = { error: 'Maps for this file are already being read.', busy: true };
+const UP_TO_DATE = { error: 'Maps for this file are already up to date.', upToDate: true };
 
 async function readPdfFileName(request: NextRequest): Promise<string | NextResponse> {
   let body: { fileName?: string };
@@ -75,6 +77,18 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
   if (fileName instanceof NextResponse) return fileName;
 
   const { supabase, user } = access;
+
+  // Maps are read once per upload, and once more after a map-reading
+  // improvement. A current, clean scan is never restarted: it would cost a
+  // vision call per map page for the same result. Checked before anything is
+  // claimed or charged.
+  try {
+    const existing = (await listMapScans(supabase, id)).find((s) => s.fileName === fileName) ?? null;
+    if (existing?.busy) return NextResponse.json(BUSY, { status: 409 });
+    if (!scanNeedsRestart(existing)) return NextResponse.json(UP_TO_DATE, { status: 409 });
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err, 'Failed to start the map scan') }, { status: 500 });
+  }
 
   // Per-user daily cap: finding map pages sends a thumbnail of every page to
   // a vision model. Claiming restarts the scan and clears its saved progress,

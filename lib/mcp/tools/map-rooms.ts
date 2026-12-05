@@ -451,8 +451,12 @@ export interface MapContext {
  * Everything the Game Master needs about maps for one turn: the list of known
  * maps and, if one is saved, the party's current room with its neighbours and
  * a view of the map around it. Empty for a campaign with no maps.
+ *
+ * includeView: whether to load the map view. The Game Master asks for it only
+ * on a session's first turn; after that it gets a view when the party moves
+ * (updateLocation) or when it asks (viewMap), which keeps each turn cheaper.
  */
-export async function fetchMapContext(campaignId: string, userId: string): Promise<MapContext> {
+export async function fetchMapContext(campaignId: string, userId: string, includeView = true): Promise<MapContext> {
   const empty: MapContext = { maps: [], knownMaps: '', currentPosition: '', currentView: null };
   try {
     const maps = await listCampaignMaps(campaignId);
@@ -464,7 +468,7 @@ export async function fetchMapContext(campaignId: string, userId: string): Promi
     const savedMap = mapOfPosition(maps, position);
     const found =
       position && savedMap ? await findMapRoom(campaignId, savedMap.mapLabel, position.roomKey, [savedMap]) : null;
-    const view = found ? await roomMapView(userId, campaignId, found.room) : null;
+    const view = found && includeView ? await roomMapView(userId, campaignId, found.room) : null;
 
     return {
       maps,

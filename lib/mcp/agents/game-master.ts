@@ -55,9 +55,19 @@ const MODEL = getRequiredModel();
 /** Output limit, thinking included: current models think before answering
  * (tracing a route on a map, for example), and that thinking counts here. */
 const MAX_TOKENS = 16_000;
-/** High effort: reading a printed map and keeping directions right is worth
- * the extra thinking. */
-const OUTPUT_CONFIG = { effort: 'high' } as const;
+/** Medium effort: enough thinking to read a map and keep directions right,
+ * at about half the thinking tokens of high effort. Every turn is billed to
+ * the app's one API key, so this is the main lever on running cost. */
+const OUTPUT_CONFIG = { effort: 'medium' } as const;
+/** Most tool rounds in one reply. Each round resends the whole request (map
+ * pictures included), so a model that keeps calling tools can't run up cost;
+ * after this many, the next call may not use tools and must answer. */
+export const MAX_TOOL_ROUNDS = 6;
+
+/** The tool choice for a reply's next model call: none once the tool rounds are used up. */
+export function toolChoiceAfterRounds(rounds: number): { tool_choice: { type: 'none' } } | Record<string, never> {
+  return rounds >= MAX_TOOL_ROUNDS ? { tool_choice: { type: 'none' } } : {};
+}
 /** Map view captions: the map's own compass wins over the north-up default. */
 const NORTH_RULE = 'North is the top unless the map prints a compass pointing elsewhere.';
 const MAX_FACTS_IN_PROMPT = 5;
@@ -712,13 +722,14 @@ function buildTurnContext({
       "This is where the party is right now on the module's map, saved when they last moved,",
       'with the rooms it connects to. It outranks the previous session summary, earlier',
       'conversation, and any map excerpt below that belongs to a different map or level: narrate',
-      "from this room. When a picture of the map around the room comes with the player's",
-      'message, it is the printed module map: take corridors, junctions, doors and the way to',
-      'neighbouring rooms from the picture, and trust it over the text below wherever they',
-      'disagree. North is the top of the map unless the map prints a compass that says otherwise.',
-      'Before describing exits, routes or directions, look at the map: when a detail is small,',
-      'a route runs off the edge of the picture, or you need to trace the way between two rooms,',
-      'call viewMap with those rooms for a sharper view.',
+      'from this room. A picture of the printed module map comes with the first message of a',
+      'session and with updateLocation when the party moves; take corridors, junctions, doors and',
+      'the way to neighbouring rooms from the picture, and trust it over the text below wherever',
+      'they disagree. North is the top of the map unless the map prints a compass that says',
+      'otherwise. Before describing exits, routes or directions, look at the map: if no picture',
+      'of this room is in front of you in this turn, a detail is small, a route runs off the edge',
+      'of the picture, or you need to trace the way between two rooms, call viewMap with those',
+      'rooms first.',
       'When the party enters a room or asks about one, read the picture with its legend first:',
       'go round the room wall by wall and note every opening, door, stair and symbol and where',
       'it is, then describe the room from that. The scan notes below are a machine reading and',
@@ -1230,7 +1241,9 @@ async function prepareGameMasterRequest(
         sourceTypes: [SESSION_LOG_SOURCE],
         matchCount: 5,
       }),
-      fetchMapContext(context.campaignId, context.userId),
+      // The map picture comes with the first turn of a session only; later
+      // turns get one when the party moves or the Game Master asks (viewMap).
+      fetchMapContext(context.campaignId, context.userId, conversationHistory.length === 0),
       fetchMapChangeNotes(context.campaignId),
     ]);
 
@@ -1288,13 +1301,14 @@ export async function* streamGameMasterAgent(
   const flaggedNpcs: FlaggedNpc[] = [];
   const flaggedHpChanges: FlaggedHpChange[] = [];
 
-  while (true) {
+  for (let rounds = 0; ; rounds++) {
     const stream = client.messages.stream({
       model: MODEL,
       max_tokens: MAX_TOKENS,
       output_config: OUTPUT_CONFIG,
       system: systemPrompt,
       tools,
+      ...toolChoiceAfterRounds(rounds),
       messages,
     });
 
@@ -1307,7 +1321,7 @@ export async function* streamGameMasterAgent(
 
     const finalMsg = await stream.finalMessage();
     logCacheUsage(finalMsg.usage);
-    if (finalMsg.stop_reason !== 'tool_use') break;
+    if (finalMsg.stop_reason !== 'tool_use' || rounds >= MAX_TOOL_ROUNDS) break;
 
     const toolUseBlocks = finalMsg.content.filter(
       (block): block is Anthropic.Messages.ToolUseBlock => block.type === 'tool_use'
@@ -1376,8 +1390,8 @@ export async function runGameMasterAgent(
     messages,
   });
 
-    logCacheUsage(response.usage);
-  while (response.stop_reason === 'tool_use') {
+  logCacheUsage(response.usage);
+  for (let rounds = 1; response.stop_reason === 'tool_use' && rounds <= MAX_TOOL_ROUNDS; rounds++) {
     const toolUseBlocks = response.content.filter(
       (block): block is Anthropic.Messages.ToolUseBlock => block.type === 'tool_use'
     );
@@ -1407,11 +1421,12 @@ export async function runGameMasterAgent(
       output_config: OUTPUT_CONFIG,
       system: systemPrompt,
       tools,
+      ...toolChoiceAfterRounds(rounds),
       messages,
     });
+    logCacheUsage(response.usage);
   }
 
-  logCacheUsage(response.usage);
   const textBlocks = response.content.filter(
     (block): block is Anthropic.Messages.TextBlock => block.type === 'text'
   );

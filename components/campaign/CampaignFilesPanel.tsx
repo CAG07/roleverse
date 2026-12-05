@@ -5,6 +5,7 @@ import { createClient } from '@/lib/supabase/client';
 import { assertWithinQuota, getUsedBytes } from '@/lib/storage/check-quota';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import { MAP_SCAN_VERSION } from '@/lib/rag/map-scan-version';
+import { scanCanRetry } from '@/lib/rag/map-scans';
 import {
   IMAGE_MAP_EXTENSIONS,
   IMAGE_MAP_MIME_TYPES,
@@ -42,6 +43,8 @@ interface FileEntry {
   /** Progress or result of the map reading that follows text indexing (PDFs and map images). */
   mapStatus?: string;
   readingMaps?: boolean;
+  /** The map scan failed or left a page unread: show "Try again". */
+  canRetry?: boolean;
 }
 
 interface MapPageResult {
@@ -117,11 +120,12 @@ async function errorFrom(res: Response, fallback: string): Promise<Error> {
 
 /**
  * Reads a file's maps one page per request, from its saved progress. restart
- * starts over (after upload, or "Re-scan maps"); otherwise an unfinished scan
- * continues where it stopped. While another tab or request holds the scan, it
- * waits and checks again, so a page is never read twice at once. Keeps going
- * after the panel unmounts (in-app navigation); a closed tab resumes on the
- * next visit instead.
+ * starts over (after upload, after a map-reading improvement, or "Try again");
+ * the server refuses to restart a current, clean scan, and that ends quietly.
+ * Otherwise an unfinished scan continues where it stopped. While another tab
+ * or request holds the scan, it waits and checks again, so a page is never
+ * read twice at once. Keeps going after the panel unmounts (in-app
+ * navigation); a closed tab resumes on the next visit instead.
  */
 async function runMapScan(
   campaignId: string,
@@ -134,7 +138,7 @@ async function runMapScan(
     fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fileName }) });
   const loadScan = async () => (await fetchMapScans(campaignId)).find((s) => s.fileName === fileName) ?? null;
 
-  update({ readingMaps: true, mapStatus: 'Looking for maps…' });
+  update({ readingMaps: true, canRetry: false, mapStatus: 'Looking for maps…' });
   try {
     let startOver = restart;
     let scan: MapScan | null = null;
@@ -142,8 +146,11 @@ async function runMapScan(
       if (startOver) {
         startOver = false;
         const res = await request('PUT');
-        if (res.status === 409) await sleep(BUSY_RETRY_MS);
-        else if (!res.ok) throw await errorFrom(res, 'Failed to look for maps.');
+        if (res.status === 409) {
+          // Already up to date: nothing to read. Otherwise another request is reading.
+          const body = (await res.json().catch(() => ({}))) as { upToDate?: boolean };
+          if (!body.upToDate) await sleep(BUSY_RETRY_MS);
+        } else if (!res.ok) throw await errorFrom(res, 'Failed to look for maps.');
         scan = await loadScan();
         continue;
       }
@@ -170,9 +177,13 @@ async function runMapScan(
         break;
       }
     }
-    update({ readingMaps: false, mapStatus: scan ? describeScan(scan) : undefined });
+    update({
+      readingMaps: false,
+      mapStatus: scan ? describeScan(scan) : undefined,
+      canRetry: scan ? scanCanRetry(scan) : false,
+    });
   } catch (err) {
-    update({ readingMaps: false, mapStatus: err instanceof Error ? err.message : 'Failed to read maps.' });
+    update({ readingMaps: false, canRetry: true, mapStatus: err instanceof Error ? err.message : 'Failed to read maps.' });
   }
 }
 
@@ -296,11 +307,12 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
       setFiles(loaded);
       setLoading(false);
 
-      // Show each file's saved map result and continue any scan that was
-      // interrupted, one file at a time. A file never scanned, or scanned by
-      // an older version of map reading, waits for "Re-scan maps": reading
-      // maps costs API calls, so it only starts when the owner asks (new
-      // uploads are read right after upload, in handleIndex).
+      // Map reading with no clicks, once per file: show each file's saved
+      // result, continue any scan that was interrupted, and read a file that
+      // was never read or was read by an older version of map reading (one
+      // re-read per map-reading improvement). A current, clean scan is never
+      // restarted (the server refuses too), so opening the panel costs
+      // nothing. One file at a time.
       const scans = await fetchMapScans(campaignId).catch(() => null);
       if (!scans || cancelled) return;
       const choices = await loadMapChoiceData(campaignId, scans).catch(() => null);
@@ -311,18 +323,15 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
       for (const f of loaded) {
         if (!hasMapsToRead(f.name) || f.indexStatus !== 'indexed') continue;
         const scan = byFile.get(f.name);
-        let mapStatus: string;
-        if (!scan) {
-          mapStatus = 'Maps not read yet. Select Re-scan maps to read them.';
-        } else if (scan.version < MAP_SCAN_VERSION && !scan.busy) {
-          mapStatus = `${describeScan(scan)}. Read by an older version of map reading: select Re-scan maps to update.`;
+        if (!scan || (scan.version < MAP_SCAN_VERSION && !scan.busy)) {
+          toRun.push({ name: f.name, restart: true });
         } else if (scan.status === 'finding' || scan.status === 'reading') {
           toRun.push({ name: f.name, restart: false });
-          continue;
         } else {
-          mapStatus = describeScan(scan);
+          const mapStatus = describeScan(scan);
+          const canRetry = scanCanRetry(scan);
+          setFiles((prev) => prev.map((p) => (p.name === f.name ? { ...p, mapStatus, canRetry } : p)));
         }
-        setFiles((prev) => prev.map((p) => (p.name === f.name ? { ...p, mapStatus } : p)));
       }
       for (const { name, restart } of toRun) {
         if (cancelled) return;
@@ -350,7 +359,8 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
 
   // Map reading runs after the text is indexed, one request per map page, so a
   // module with several large maps never hits a single request's time limit.
-  // Always starts over: used after (re-)indexing and by "Re-scan maps".
+  // Starts over after (re-)indexing and from "Try again"; the server skips a
+  // file whose maps are already up to date.
   const handleReadMaps = async (name: string) => {
     if (scansInProgress.current.has(name)) return;
     scansInProgress.current.add(name);
@@ -571,14 +581,12 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
               {f.indexStatus === 'indexed' && hasMapsToRead(f.name) && (
                 <div className={styles.mapRow}>
                   {f.mapStatus && <span className={styles.mapStatus}>{f.mapStatus}</span>}
-                  <button
-                    type="button"
-                    className={styles.btnRetry}
-                    onClick={() => void handleReadMaps(f.name)}
-                    disabled={f.readingMaps}
-                  >
-                    Re-scan maps
-                  </button>
+                  {/* Only when something failed: maps are otherwise read once, automatically. */}
+                  {f.canRetry && !f.readingMaps && (
+                    <button type="button" className={styles.btnRetry} onClick={() => void handleReadMaps(f.name)}>
+                      Try again
+                    </button>
+                  )}
                 </div>
               )}
               {f.indexStatus === 'indexed' && hasMapsToRead(f.name) && mapChoices && !f.readingMaps && (

@@ -7,7 +7,15 @@ vi.hoisted(() => {
 });
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }));
 
-import { buildGameMasterMessages } from './game-master';
+import { MAX_TOOL_ROUNDS, buildGameMasterMessages, toolChoiceAfterRounds } from './game-master';
+
+describe('toolChoiceAfterRounds', () => {
+  it('allows tools until the rounds are used up, then requires an answer', () => {
+    expect(toolChoiceAfterRounds(0)).toEqual({});
+    expect(toolChoiceAfterRounds(MAX_TOOL_ROUNDS - 1)).toEqual({});
+    expect(toolChoiceAfterRounds(MAX_TOOL_ROUNDS)).toEqual({ tool_choice: { type: 'none' } });
+  });
+});
 
 const history = [
   { role: 'user' as const, content: 'I enter the tavern.' },

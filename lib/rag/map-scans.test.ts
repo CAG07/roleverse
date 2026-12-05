@@ -1,9 +1,52 @@
 // lib/rag/map-scans.test.ts
 import { describe, expect, it } from 'vitest';
 
-import { CLAIM_TIMEOUT_MS, nextUnreadPage, toMapScan } from './map-scans';
+import { CLAIM_TIMEOUT_MS, nextUnreadPage, scanCanRetry, scanNeedsRestart, toMapScan } from './map-scans';
+import { MAP_SCAN_VERSION } from './map-scan-version';
 
 const result = (pageNumber: number) => ({ pageNumber, mapsFound: 1, roomsFound: 10, truncated: false, read: true });
+
+describe('scanNeedsRestart and scanCanRetry', () => {
+  const clean = {
+    status: 'done' as const,
+    pageResults: [result(3), result(18)],
+    version: MAP_SCAN_VERSION,
+    busy: false,
+  };
+
+  it('never restarts a current, clean scan, so maps are read once', () => {
+    expect(scanNeedsRestart(clean)).toBe(false);
+    expect(scanCanRetry(clean)).toBe(false);
+  });
+
+  it('reads a file never read, or read by an older version, without offering Try again', () => {
+    expect(scanNeedsRestart(null)).toBe(true);
+    expect(scanNeedsRestart({ ...clean, version: MAP_SCAN_VERSION - 1 })).toBe(true);
+    expect(scanCanRetry({ ...clean, version: MAP_SCAN_VERSION - 1 })).toBe(false);
+  });
+
+  it('offers Try again when the scan failed or a page was unreadable or cut off', () => {
+    for (const scan of [
+      { ...clean, status: 'failed' as const },
+      { ...clean, pageResults: [result(3), { ...result(18), read: false }] },
+      { ...clean, pageResults: [{ ...result(3), truncated: true }] },
+    ]) {
+      expect(scanCanRetry(scan)).toBe(true);
+      expect(scanNeedsRestart(scan)).toBe(true);
+    }
+  });
+
+  it('leaves a running scan alone', () => {
+    const running = { ...clean, status: 'reading' as const, busy: true };
+    expect(scanNeedsRestart(running)).toBe(false);
+    expect(scanCanRetry(running)).toBe(false);
+    expect(scanCanRetry({ ...clean, status: 'reading' as const })).toBe(false);
+  });
+
+  it('starts an interrupted page search over', () => {
+    expect(scanNeedsRestart({ ...clean, status: 'finding' as const })).toBe(true);
+  });
+});
 
 describe('nextUnreadPage', () => {
   it('returns the first map page without a result', () => {

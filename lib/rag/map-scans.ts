@@ -79,6 +79,31 @@ export function nextUnreadPage(scan: Pick<MapScan, 'mapPages' | 'pageResults'>):
   return scan.mapPages.find((page) => !done.has(page)) ?? null;
 }
 
+/** What the restart checks need from a scan; the panel's own copy of the scan type fits it too. */
+type ScanState = Pick<MapScan, 'status' | 'version' | 'busy'> & {
+  pageResults: Pick<IndexMapPageResult, 'read' | 'truncated'>[];
+};
+
+/** A finished or failed scan with something to fix: it failed, or a page was unreadable or cut off. */
+export function scanCanRetry(scan: ScanState): boolean {
+  if (scan.busy) return false;
+  if (scan.status === 'failed') return true;
+  return scan.status === 'done' && scan.pageResults.some((r) => !r.read || r.truncated);
+}
+
+/**
+ * Whether reading this file's maps (again) is worth paying for: it was never
+ * read, was read by an older version of map reading, or has something to fix.
+ * A current, clean scan is never restarted, so maps are read once per upload.
+ */
+export function scanNeedsRestart(scan: ScanState | null): boolean {
+  if (!scan) return true;
+  if (scan.busy) return false;
+  // An interrupted page search has nothing to resume: it starts over.
+  if (scan.status === 'finding') return true;
+  return scan.version < MAP_SCAN_VERSION || scanCanRetry(scan);
+}
+
 export async function listMapScans(supabase: SupabaseClient, campaignId: string): Promise<MapScan[]> {
   const { data, error } = await supabase.from('module_map_scans').select(COLUMNS).eq('campaign_id', campaignId);
   if (error) throw new Error(`Failed to load map scans: ${error.message}`);
