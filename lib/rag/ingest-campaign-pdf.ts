@@ -80,11 +80,13 @@ export async function ingestCampaignPdf(
     );
   }
 
-  // Replace any prior chunks from this same file before writing new ones, so
-  // re-indexing after an edit doesn't leave stale duplicate content behind.
-  // Map rows are left alone: map reading replaces them page by page afterwards
-  // (lib/rag/index-map-pages.ts), and keeps them if that reading fails.
-  await deleteIndexedPdfChunks(supabase, campaignId, fileName, { keepMaps: true });
+  // The new chunks are written first, tagged with this run, and the file's
+  // older chunks are removed only once all of them are in: a run that fails
+  // part way leaves the previous text in place (its own partial rows are taken
+  // out again). If two runs overlap, the newer one wins and the older one
+  // removes its own rows. Map rows are left alone: map reading replaces them
+  // page by page (lib/rag/index-map-pages.ts).
+  const run = newIndexRun();
 
   // A player can reference their own already-uploaded Scene Library image by
   // filename inside this document's text — fetched once, checked per chunk
@@ -99,57 +101,148 @@ export async function ingestCampaignPdf(
   // page number anyway, and precise page attribution is the whole point here.
   // chunkIndex records each chunk's place on its page, so a passage that runs
   // over a chunk boundary (a room's keyed entry, for example) can be read on.
-  const pageChunks: { content: string; pageNumber?: number; chunkIndex: number }[] = pageTexts.flatMap(
-    (pageText, i) =>
+  const pageChunks: { content: string; pageNumber?: number; chunkIndex: number }[] =
+    pageTexts.flatMap((pageText, i) =>
       chunkText(pageText, { overlapLongParagraphs: true }).map((content, chunkIndex) => ({
         content,
         chunkIndex,
         ...(isPdf ? { pageNumber: i + 1 } : {}),
       }))
-  );
+    );
   let chunksIndexed = 0;
 
-  for (let i = 0; i < pageChunks.length; i += UPSERT_BATCH_SIZE) {
-    const batch = pageChunks.slice(i, i + UPSERT_BATCH_SIZE);
-    const embeddings = await embedBatch(batch.map((c) => c.content));
+  try {
+    for (let i = 0; i < pageChunks.length; i += UPSERT_BATCH_SIZE) {
+      const batch = pageChunks.slice(i, i + UPSERT_BATCH_SIZE);
+      const embeddings = await embedBatch(batch.map((c) => c.content));
 
-    const rows = batch.map((chunk, j) => {
-      // A player can write a YouTube link directly into their own uploaded
-      // document (e.g. "when the party reaches the chapel: youtu.be/xyz") —
-      // tag whichever chunk contains it so the Game Master can auto-attach it
-      // as scene media when narration matches that same chunk. Same idea for
-      // a Scene Library image referenced by filename.
-      const youtubeVideoId = extractYoutubeVideoId(chunk.content);
-      const imageRef = extractImageRef(chunk.content, sceneFilenames);
-      const metadata: ChunkMetadata = {
-        gameSystem,
-        source: 'user_pdf',
-        category: 'module',
-        title: fileName,
-        chunkIndex: chunk.chunkIndex,
-        ...(chunk.pageNumber != null ? { pageNumber: chunk.pageNumber } : {}),
-        ...(youtubeVideoId ? { youtubeVideoId } : {}),
-        ...(imageRef ? { imageRef } : {}),
-      };
+      const rows = batch.map((chunk, j) => {
+        // A player can write a YouTube link directly into their own uploaded
+        // document (e.g. "when the party reaches the chapel: youtu.be/xyz") —
+        // tag whichever chunk contains it so the Game Master can auto-attach it
+        // as scene media when narration matches that same chunk. Same idea for
+        // a Scene Library image referenced by filename.
+        const youtubeVideoId = extractYoutubeVideoId(chunk.content);
+        const imageRef = extractImageRef(chunk.content, sceneFilenames);
+        const metadata: ChunkMetadata = {
+          gameSystem,
+          source: 'user_pdf',
+          category: 'module',
+          title: fileName,
+          chunkIndex: chunk.chunkIndex,
+          indexRun: run,
+          ...(chunk.pageNumber != null ? { pageNumber: chunk.pageNumber } : {}),
+          ...(youtubeVideoId ? { youtubeVideoId } : {}),
+          ...(imageRef ? { imageRef } : {}),
+        };
 
-      return {
-        campaign_id: campaignId,
-        user_id: userId,
-        game_system: gameSystem,
-        content: chunk.content,
-        embedding: embeddings[j],
-        metadata,
-        source_type: 'user_pdf' as const,
-      };
-    });
+        return {
+          campaign_id: campaignId,
+          user_id: userId,
+          game_system: gameSystem,
+          content: chunk.content,
+          embedding: embeddings[j],
+          metadata,
+          source_type: 'user_pdf' as const,
+        };
+      });
 
-    const { error } = await supabase.from('campaign_embeddings').insert(rows);
-    if (error) throw new Error(`Failed to index chunk batch: ${error.message}`);
+      const { error } = await supabase.from('campaign_embeddings').insert(rows);
+      if (error) throw new Error(`Failed to index chunk batch: ${error.message}`);
 
-    chunksIndexed += rows.length;
+      chunksIndexed += rows.length;
+    }
+  } catch (err) {
+    // Leave the file as it was: take out this run's partial rows.
+    await deleteIndexRun(supabase, campaignId, fileName, run).catch(() => {});
+    throw err;
   }
 
+  await replaceOlderRuns(supabase, campaignId, fileName, run);
   return { chunksIndexed, pages };
+}
+
+/** A sortable id for one indexing run: newer runs sort after older ones. */
+function newIndexRun(): string {
+  return `${String(Date.now()).padStart(15, '0')}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function moduleTextRows(supabase: SupabaseClient, campaignId: string, fileName: string) {
+  return supabase
+    .from('campaign_embeddings')
+    .delete()
+    .eq('campaign_id', campaignId)
+    .eq('source_type', 'user_pdf')
+    .eq('metadata->>title', fileName)
+    .neq('metadata->>category', 'map_layout');
+}
+
+async function deleteIndexRun(
+  supabase: SupabaseClient,
+  campaignId: string,
+  fileName: string,
+  run: string
+) {
+  const { error } = await moduleTextRows(supabase, campaignId, fileName).eq(
+    'metadata->>indexRun',
+    run
+  );
+  if (error) throw new Error(`Failed to remove a partial index: ${error.message}`);
+}
+
+/**
+ * After a run's rows are all in: if a newer run has started meanwhile, this
+ * one steps aside (removes its own rows); otherwise it removes the file's
+ * text from older runs, and from before runs were tagged.
+ */
+async function replaceOlderRuns(
+  supabase: SupabaseClient,
+  campaignId: string,
+  fileName: string,
+  run: string
+) {
+  const { data: newer } = await supabase
+    .from('campaign_embeddings')
+    .select('id')
+    .eq('campaign_id', campaignId)
+    .eq('source_type', 'user_pdf')
+    .eq('metadata->>title', fileName)
+    .gt('metadata->>indexRun', run)
+    .limit(1);
+  if ((newer ?? []).length > 0) {
+    await deleteIndexRun(supabase, campaignId, fileName, run);
+    return;
+  }
+  const { error } = await moduleTextRows(supabase, campaignId, fileName).or(
+    `metadata->>indexRun.is.null,metadata->>indexRun.lt.${run}`
+  );
+  if (error) throw new Error(`Failed to remove the previous index: ${error.message}`);
+}
+
+/**
+ * Whether a file's text was indexed before chunks recorded their place on the
+ * page (chunkIndex), so a room's entry can't be read on in exact order: it has
+ * module text rows and none of them carries a chunkIndex.
+ */
+export async function needsOrderedReindex(
+  supabase: SupabaseClient,
+  campaignId: string,
+  fileName: string
+): Promise<boolean> {
+  const base = () =>
+    supabase
+      .from('campaign_embeddings')
+      .select('id')
+      .eq('campaign_id', campaignId)
+      .eq('source_type', 'user_pdf')
+      .eq('metadata->>title', fileName)
+      .neq('metadata->>category', 'map_layout')
+      .limit(1);
+  const [{ data: any }, { data: ordered }] = await Promise.all([
+    base(),
+    base().not('metadata->>chunkIndex', 'is', null),
+  ]);
+  return (any ?? []).length > 0 && (ordered ?? []).length === 0;
 }
 
 /**

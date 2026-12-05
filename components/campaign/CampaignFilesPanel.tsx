@@ -27,7 +27,12 @@ const FILE_MAX_BYTES = 50 * 1024 * 1024; // 50MB per file (Supabase Free plan pe
 const CAMPAIGN_QUOTA_BYTES = 100 * 1024 * 1024; // 100MB per campaign
 const BUCKET = 'campaign-pdfs';
 const ACCEPTED_EXTENSIONS = ['.pdf', '.txt', '.md', ...IMAGE_MAP_EXTENSIONS];
-const ACCEPTED_MIME_TYPES = ['application/pdf', 'text/plain', 'text/markdown', ...IMAGE_MAP_MIME_TYPES];
+const ACCEPTED_MIME_TYPES = [
+  'application/pdf',
+  'text/plain',
+  'text/markdown',
+  ...IMAGE_MAP_MIME_TYPES,
+];
 
 type IndexStatus = 'indexing' | 'indexed' | 'error';
 
@@ -107,15 +112,19 @@ function describeScan(scan: MapScan): string {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Indexes a file's text again (maps are kept). True when it was re-indexed. */
-async function reindexText(campaignId: string, fileName: string): Promise<boolean> {
+/**
+ * The one-time upgrade of a file indexed before chunks recorded their order
+ * (PUT .../modules/ingest): text only, no daily limit used, and the old text
+ * stays until the new is all in. False when it couldn't be done this time.
+ */
+async function upgradeTextIndex(campaignId: string, fileName: string): Promise<boolean> {
   try {
     const res = await fetch(`/api/campaigns/${campaignId}/modules/ingest`, {
-      method: 'POST',
+      method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ fileName }),
     });
-    return res.ok;
+    return res.ok || res.status === 409; // 409: already up to date
   } catch {
     return false;
   }
@@ -149,8 +158,13 @@ async function runMapScan(
 ): Promise<void> {
   const url = `/api/campaigns/${campaignId}/modules/maps`;
   const request = (method: 'PUT' | 'POST') =>
-    fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fileName }) });
-  const loadScan = async () => (await fetchMapScans(campaignId)).find((s) => s.fileName === fileName) ?? null;
+    fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileName }),
+    });
+  const loadScan = async () =>
+    (await fetchMapScans(campaignId)).find((s) => s.fileName === fileName) ?? null;
 
   update({ readingMaps: true, canRetry: false, mapStatus: 'Looking for maps…' });
   try {
@@ -197,7 +211,11 @@ async function runMapScan(
       canRetry: scan ? scanCanRetry(scan) : false,
     });
   } catch (err) {
-    update({ readingMaps: false, canRetry: true, mapStatus: err instanceof Error ? err.message : 'Failed to read maps.' });
+    update({
+      readingMaps: false,
+      canRetry: true,
+      mapStatus: err instanceof Error ? err.message : 'Failed to read maps.',
+    });
   }
 }
 
@@ -253,6 +271,8 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
   const [deleting, setDeleting] = useState(false);
   /** Files whose map reading this panel is already driving (guards double starts). */
   const scansInProgress = useRef(new Set<string>());
+  /** Files whose one-time text-index upgrade this panel is running (guards double starts). */
+  const upgradesInProgress = useRef(new Set<string>());
   /** Same-name map choices (MapLinkChoices); reloaded after each scan and each saved choice. */
   const [mapChoices, setMapChoices] = useState<MapChoiceData | null>(null);
   /** A map image picked for upload, waiting for its map name. */
@@ -276,25 +296,35 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
       const path = `${user.id}/${campaignId}`;
       if (!cancelled) setFolderPath(path);
 
-      const [{ data: listData, error: listError }, { data: indexedRows }, used] = await Promise.all([
-        supabase.storage.from(BUCKET).list(path),
-        // Selects only the title path out of metadata (not the full JSONB blob per
-        // chunk) to keep payload down — still one row per chunk rather than per file,
-        // since PostgREST has no lightweight DISTINCT here. A dedicated index-status
-        // table/RPC would be the real fix if this proves slow with large modules.
-        supabase
-          .from('campaign_embeddings')
-          .select('title:metadata->>title, chunkIndex:metadata->>chunkIndex, category:metadata->>category')
-          .eq('campaign_id', campaignId)
-          .eq('source_type', 'user_pdf'),
-        getUsedBytes(supabase, BUCKET, path),
-      ]);
+      const [{ data: listData, error: listError }, { data: indexedRows }, used] = await Promise.all(
+        [
+          supabase.storage.from(BUCKET).list(path),
+          // Selects only the title path out of metadata (not the full JSONB blob per
+          // chunk) to keep payload down — still one row per chunk rather than per file,
+          // since PostgREST has no lightweight DISTINCT here. A dedicated index-status
+          // table/RPC would be the real fix if this proves slow with large modules.
+          supabase
+            .from('campaign_embeddings')
+            .select(
+              'title:metadata->>title, chunkIndex:metadata->>chunkIndex, category:metadata->>category'
+            )
+            .eq('campaign_id', campaignId)
+            .eq('source_type', 'user_pdf'),
+          getUsedBytes(supabase, BUCKET, path),
+        ]
+      );
       if (cancelled) return;
       setUsedBytes(used);
 
-      type IndexedRow = { title: string | null; chunkIndex: string | null; category: string | null };
+      type IndexedRow = {
+        title: string | null;
+        chunkIndex: string | null;
+        category: string | null;
+      };
       const rows = (indexedRows ?? []) as IndexedRow[];
-      const indexedNames = new Set(rows.map((r) => r.title).filter((title): title is string => !!title));
+      const indexedNames = new Set(
+        rows.map((r) => r.title).filter((title): title is string => !!title)
+      );
       // Text indexed before each chunk recorded its place on the page
       // (chunkIndex): read once more, so a room's entry can be read on across
       // chunks in the right order. Text only; maps aren't read again.
@@ -322,19 +352,30 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
           // surface it as a retryable error rather than silently unindexed.
           // A map image has no text to index.
           indexStatus:
-            indexedNames.has(f.name) || isImageMapFile(f.name) ? ('indexed' as const) : ('error' as const),
-          indexError: indexedNames.has(f.name) || isImageMapFile(f.name) ? undefined : 'Not indexed yet.',
+            indexedNames.has(f.name) || isImageMapFile(f.name)
+              ? ('indexed' as const)
+              : ('error' as const),
+          indexError:
+            indexedNames.has(f.name) || isImageMapFile(f.name) ? undefined : 'Not indexed yet.',
         }));
       setFiles(loaded);
       setLoading(false);
 
+      // One file at a time, once per file. On failure the old text is still in
+      // place (the server swaps only once the new text is all in), so the file
+      // keeps working and is tried again on a later visit.
       for (const f of loaded) {
         if (cancelled) return;
-        if (!needsReindex.has(f.name)) continue;
-        setFiles((prev) => prev.map((p) => (p.name === f.name ? { ...p, indexStatus: 'indexing' } : p)));
-        const ok = await reindexText(campaignId, f.name);
-        // A refusal (the daily indexing limit, say) leaves the old text in place for another day.
-        setFiles((prev) => prev.map((p) => (p.name === f.name ? { ...p, indexStatus: 'indexed' } : p)));
+        if (!needsReindex.has(f.name) || upgradesInProgress.current.has(f.name)) continue;
+        upgradesInProgress.current.add(f.name);
+        setFiles((prev) =>
+          prev.map((p) => (p.name === f.name ? { ...p, indexStatus: 'indexing' } : p))
+        );
+        const ok = await upgradeTextIndex(campaignId, f.name);
+        upgradesInProgress.current.delete(f.name);
+        setFiles((prev) =>
+          prev.map((p) => (p.name === f.name ? { ...p, indexStatus: 'indexed' } : p))
+        );
         if (!ok) break;
       }
 
@@ -361,7 +402,9 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
         } else {
           const mapStatus = describeScan(scan);
           const canRetry = scanCanRetry(scan);
-          setFiles((prev) => prev.map((p) => (p.name === f.name ? { ...p, mapStatus, canRetry } : p)));
+          setFiles((prev) =>
+            prev.map((p) => (p.name === f.name ? { ...p, mapStatus, canRetry } : p))
+          );
         }
       }
       for (const { name, restart } of toRun) {
@@ -374,7 +417,8 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
         scansInProgress.current.delete(name);
         if (cancelled) return;
         const after = await fetchMapScans(campaignId).catch(() => null);
-        if (after && !cancelled) setMapChoices(await loadMapChoiceData(campaignId, after).catch(() => null));
+        if (after && !cancelled)
+          setMapChoices(await loadMapChoiceData(campaignId, after).catch(() => null));
       }
     }
 
@@ -441,7 +485,9 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
       setError('Give the map a name.');
       return;
     }
-    const extension = pendingImage.file.name.slice(pendingImage.file.name.lastIndexOf('.')).toLowerCase();
+    const extension = pendingImage.file.name
+      .slice(pendingImage.file.name.lastIndexOf('.'))
+      .toLowerCase();
     const file = pendingImage.file;
     setPendingImage(null);
     void handleUpload(file, `${mapName}${extension}`);
@@ -482,7 +528,9 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
       const storageName = toStorageName(uploadName ?? file.name);
       const { error: uploadError } = await supabase.storage
         .from(BUCKET)
-        .upload(`${folderPath}/${storageName}`, file, { contentType: file.type || 'application/octet-stream' });
+        .upload(`${folderPath}/${storageName}`, file, {
+          contentType: file.type || 'application/octet-stream',
+        });
       if (uploadError) throw uploadError;
 
       setFiles((prev) => [
@@ -521,7 +569,9 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
   const handleDelete = async (name: string) => {
     if (!folderPath) return;
     const supabase = createClient();
-    const { error: deleteError } = await supabase.storage.from(BUCKET).remove([`${folderPath}/${name}`]);
+    const { error: deleteError } = await supabase.storage
+      .from(BUCKET)
+      .remove([`${folderPath}/${name}`]);
     if (deleteError) {
       setError(deleteError.message);
       return;
@@ -568,13 +618,12 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
       )}
 
       <p className={styles.explainer}>
-        PDF, plain text, or Markdown files are indexed automatically after upload. The Game
-        Master uses them to run your module, and the Rules Arbiter uses them for rules questions,
-        ahead of the built-in rules. Maps in PDFs, and map images (PNG, JPG, GIF) you upload for
-        extra levels or rooms, are read automatically. Everything you upload here is treated as
-        part of the module; when two uploads disagree, the newer one wins. PDFs still need a real
-        text layer; fully scanned PDFs can&apos;t be indexed. Up to 50MB per file, 100MB total
-        per campaign.
+        PDF, plain text, or Markdown files are indexed automatically after upload. The Game Master
+        uses them to run your module, and the Rules Arbiter uses them for rules questions, ahead of
+        the built-in rules. Maps in PDFs, and map images (PNG, JPG, GIF) you upload for extra levels
+        or rooms, are read automatically. Everything you upload here is treated as part of the
+        module; when two uploads disagree, the newer one wins. PDFs still need a real text layer;
+        fully scanned PDFs can&apos;t be indexed. Up to 50MB per file, 100MB total per campaign.
       </p>
 
       {loading ? (
@@ -608,30 +657,43 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
                   <div className={styles.progressBar} />
                 </div>
               )}
-              {f.indexStatus === 'indexed' && <span className={styles.statusIndexed}>Indexed ✓</span>}
+              {f.indexStatus === 'indexed' && (
+                <span className={styles.statusIndexed}>Indexed ✓</span>
+              )}
               {f.indexStatus === 'indexed' && hasMapsToRead(f.name) && (
                 <div className={styles.mapRow}>
                   {f.mapStatus && <span className={styles.mapStatus}>{f.mapStatus}</span>}
                   {/* Only when something failed: maps are otherwise read once, automatically. */}
                   {f.canRetry && !f.readingMaps && (
-                    <button type="button" className={styles.btnRetry} onClick={() => void handleReadMaps(f.name)}>
+                    <button
+                      type="button"
+                      className={styles.btnRetry}
+                      onClick={() => void handleReadMaps(f.name)}
+                    >
                       Try again
                     </button>
                   )}
                 </div>
               )}
-              {f.indexStatus === 'indexed' && hasMapsToRead(f.name) && mapChoices && !f.readingMaps && (
-                <MapLinkChoices
-                  campaignId={campaignId}
-                  fileName={f.name}
-                  data={mapChoices}
-                  onChanged={() => void refreshMapChoices()}
-                />
-              )}
+              {f.indexStatus === 'indexed' &&
+                hasMapsToRead(f.name) &&
+                mapChoices &&
+                !f.readingMaps && (
+                  <MapLinkChoices
+                    campaignId={campaignId}
+                    fileName={f.name}
+                    data={mapChoices}
+                    onChanged={() => void refreshMapChoices()}
+                  />
+                )}
               {f.indexStatus === 'error' && (
                 <div className={styles.statusErrorRow}>
                   <span className={styles.statusError}>{f.indexError ?? 'Indexing failed.'}</span>
-                  <button type="button" className={styles.btnRetry} onClick={() => void handleIndex(f.name)}>
+                  <button
+                    type="button"
+                    className={styles.btnRetry}
+                    onClick={() => void handleIndex(f.name)}
+                  >
                     Retry
                   </button>
                 </div>
@@ -656,9 +718,9 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
           <p className={styles.mapNameHelp}>
             Name the map the way the Game Master should call it, for example &quot;Level 4 Tower
             Top&quot;. Which level is above or below another is read from the stairs and markers
-            printed on the maps. To spell out how a level connects, add a sentence to the campaign&apos;s
-            Module &amp; Campaign Info or a text upload, for example &quot;Level 4 is reached by the stairs in
-            Room 22 of Level 3.&quot;
+            printed on the maps. To spell out how a level connects, add a sentence to the
+            campaign&apos;s Module &amp; Campaign Info or a text upload, for example &quot;Level 4
+            is reached by the stairs in Room 22 of Level 3.&quot;
           </p>
           <div className={styles.mapNameActions}>
             <button type="button" className={styles.btnUpload} onClick={handleUploadImage}>
