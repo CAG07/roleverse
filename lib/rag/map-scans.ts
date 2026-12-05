@@ -80,15 +80,28 @@ export function nextUnreadPage(scan: Pick<MapScan, 'mapPages' | 'pageResults'>):
 }
 
 /** What the restart checks need from a scan; the panel's own copy of the scan type fits it too. */
-type ScanState = Pick<MapScan, 'status' | 'version' | 'busy'> & {
-  pageResults: Pick<IndexMapPageResult, 'read' | 'truncated'>[];
+type ScanState = Pick<MapScan, 'status' | 'version' | 'busy' | 'mapPages'> & {
+  pageResults: Pick<IndexMapPageResult, 'pageNumber' | 'read' | 'truncated'>[];
 };
 
-/** A finished or failed scan with something to fix: it failed, or a page was unreadable or cut off. */
+/**
+ * Pages of a finished, current scan that couldn't be read at all: "Try again"
+ * re-reads only these. A page cut off at the output limit isn't among them:
+ * reading it again would be cut off the same way.
+ */
+export function unreadPages(scan: ScanState): number[] {
+  if (scan.busy || scan.status !== 'done' || scan.version < MAP_SCAN_VERSION) return [];
+  return scan.pageResults.filter((r) => !r.read).map((r) => r.pageNumber);
+}
+
+/**
+ * A scan with something a retry can fix: the page search failed, it found no
+ * maps (page detection can miss them), or a page couldn't be read.
+ */
 export function scanCanRetry(scan: ScanState): boolean {
   if (scan.busy) return false;
   if (scan.status === 'failed') return true;
-  return scan.status === 'done' && scan.pageResults.some((r) => !r.read || r.truncated);
+  return scan.status === 'done' && (scan.mapPages.length === 0 || scan.pageResults.some((r) => !r.read));
 }
 
 /**
@@ -102,6 +115,35 @@ export function scanNeedsRestart(scan: ScanState | null): boolean {
   // An interrupted page search has nothing to resume: it starts over.
   if (scan.status === 'finding') return true;
   return scan.version < MAP_SCAN_VERSION || scanCanRetry(scan);
+}
+
+/**
+ * Sets a finished scan back to reading for just its unreadable pages: their
+ * results are dropped, so the next steps read only those pages. False when
+ * another request is working on the scan.
+ */
+export async function reopenUnreadPages(
+  supabase: SupabaseClient,
+  campaignId: string,
+  scan: MapScan,
+  pages: number[]
+): Promise<boolean> {
+  const retry = new Set(pages);
+  const { data, error } = await supabase
+    .from('module_map_scans')
+    .update({
+      status: 'reading',
+      page_results: scan.pageResults.filter((r) => !retry.has(r.pageNumber)),
+      error: null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('campaign_id', campaignId)
+    .eq('file_name', scan.fileName)
+    .eq('status', 'done')
+    .or(unclaimedFilter())
+    .select('file_name');
+  if (error) throw new Error(`Failed to retry the map pages: ${error.message}`);
+  return (data ?? []).length > 0;
 }
 
 export async function listMapScans(supabase: SupabaseClient, campaignId: string): Promise<MapScan[]> {

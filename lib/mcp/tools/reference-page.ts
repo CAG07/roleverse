@@ -9,6 +9,8 @@
 // that entirely since it isn't a similarity search at all).
 
 import { createClient } from '@/lib/supabase/server';
+import { isImageMapFile } from '@/lib/rag/module-file-types';
+import { inPlayMatches, loadCampaignMaps } from './map-rooms';
 import type { MCPContext } from '../types';
 
 export interface ReferencePageInput {
@@ -44,15 +46,23 @@ export async function executeReferencePage(
     .eq('source_type', 'user_pdf')
     .eq('metadata->>pageNumber', String(pageNumber));
 
-  if (error || !data || data.length === 0) {
+  // Only pages of documents: an uploaded map image counts as "page 1" of
+  // itself, not of the module. Map rows only from maps in play: a map the
+  // owner chose to replace stays hidden here too.
+  const rows = inPlayMatches(
+    await loadCampaignMaps(context.campaignId),
+    ((data ?? []) as { content: string; metadata: Record<string, unknown> }[]).filter(
+      (r) => !isImageMapFile(String(r.metadata?.title ?? ''))
+    )
+  );
+
+  if (error || rows.length === 0) {
     return {
       pageNumber,
       chunks: [],
       note: 'No indexed content found for that page — it may be from a source uploaded before page tracking was added, a non-PDF upload, or outside the document.',
     };
   }
-
-  const rows = data as { content: string; metadata: Record<string, unknown> }[];
 
   // A campaign with more than one uploaded module PDF has no cross-file page
   // uniqueness — this filters only by campaign + page number, so results

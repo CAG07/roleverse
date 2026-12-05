@@ -21,7 +21,9 @@ import {
   listMapScans,
   nextUnreadPage,
   recordPageResult,
+  reopenUnreadPages,
   scanNeedsRestart,
+  unreadPages,
 } from '@/lib/rag/map-scans';
 import { authAndCampaign, downloadModuleFile } from '@/lib/campaigns/module-file-access';
 import { consumeAiQuota, isAiQuotaExhausted, quotaExceededMessage, quotaExceededResponse } from '@/lib/usage/quota';
@@ -86,6 +88,15 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     const existing = (await listMapScans(supabase, id)).find((s) => s.fileName === fileName) ?? null;
     if (existing?.busy) return NextResponse.json(BUSY, { status: 409 });
     if (!scanNeedsRestart(existing)) return NextResponse.json(UP_TO_DATE, { status: 409 });
+    // Only some pages couldn't be read: read just those again (each read is
+    // charged as a page read in POST), not the whole file.
+    const retryPages = existing ? unreadPages(existing) : [];
+    if (existing && retryPages.length > 0) {
+      if (!(await reopenUnreadPages(supabase, id, existing, retryPages))) {
+        return NextResponse.json(BUSY, { status: 409 });
+      }
+      return NextResponse.json({ mapPages: existing.mapPages, retryingPages: retryPages });
+    }
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err, 'Failed to start the map scan') }, { status: 500 });
   }

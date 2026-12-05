@@ -722,14 +722,13 @@ function buildTurnContext({
       "This is where the party is right now on the module's map, saved when they last moved,",
       'with the rooms it connects to. It outranks the previous session summary, earlier',
       'conversation, and any map excerpt below that belongs to a different map or level: narrate',
-      'from this room. A picture of the printed module map comes with the first message of a',
-      'session and with updateLocation when the party moves; take corridors, junctions, doors and',
-      'the way to neighbouring rooms from the picture, and trust it over the text below wherever',
-      'they disagree. North is the top of the map unless the map prints a compass that says',
-      'otherwise. Before describing exits, routes or directions, look at the map: if no picture',
-      'of this room is in front of you in this turn, a detail is small, a route runs off the edge',
-      'of the picture, or you need to trace the way between two rooms, call viewMap with those',
-      'rooms first.',
+      "from this room. A picture of the printed module map around the room comes with the player's",
+      'message (its legend comes on the first message of a session and when the party moves): take',
+      'corridors, junctions, doors and the way to neighbouring rooms from the picture, and trust it',
+      'over the text below wherever they disagree. North is the top of the map unless the map',
+      'prints a compass that says otherwise. Before describing exits, routes or directions, look at',
+      'the map: when a detail is small, a route runs off the edge of the picture, or you need to',
+      'trace the way between two rooms, call viewMap with those rooms for a sharper view.',
       'When the party enters a room or asks about one, read the picture with its legend first:',
       'go round the room wall by wall and note every opening, door, stair and symbol and where',
       'it is, then describe the room from that. The scan notes below are a machine reading and',
@@ -1241,8 +1240,8 @@ async function prepareGameMasterRequest(
         sourceTypes: [SESSION_LOG_SOURCE],
         matchCount: 5,
       }),
-      // The map picture comes with the first turn of a session only; later
-      // turns get one when the party moves or the Game Master asks (viewMap).
+      // The room picture comes every turn; its legend only on a session's
+      // first turn (a move brings it again through updateLocation).
       fetchMapContext(context.campaignId, context.userId, conversationHistory.length === 0),
       fetchMapChangeNotes(context.campaignId),
     ]);

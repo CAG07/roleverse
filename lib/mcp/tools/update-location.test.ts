@@ -10,6 +10,7 @@ const mapRooms = vi.hoisted(() => ({
   findMapRoom: vi.fn(),
   getMapPosition: vi.fn(),
   listCampaignMaps: vi.fn(),
+  loadCampaignMaps: vi.fn(async () => null),
   saveMapPosition: vi.fn(),
 }));
 // mapOfPosition is pure (lib/rag/map-links.ts), so the real lookup is used.

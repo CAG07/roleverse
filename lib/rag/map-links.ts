@@ -133,6 +133,44 @@ export function suggestLink(newer: string[], older: string[]): 'add' | 'replace'
   return olderCount > 0 && sharedRoomCount(newer, older) / olderCount >= REPLACE_OVERLAP ? 'replace' : 'add';
 }
 
+/** Labels close enough to be the same map read twice: equal, or one inside the other, once normalised. */
+function labelsMatch(a: string, b: string): boolean {
+  const x = normalizeMapLabel(a);
+  const y = normalizeMapLabel(b);
+  return x !== '' && y !== '' && (x === y || x.includes(y) || y.includes(x));
+}
+
+/**
+ * The owner's saved choice for one of a file's maps. A re-read can word the
+ * map's title a little differently ("Entrance Level (EL)" / "Entrance Level"),
+ * so when the exact key is gone, a single choice on the same page with a
+ * matching title is used.
+ */
+export function findLink(
+  links: MapLinks | undefined,
+  pageNumber: number,
+  mapLabel: string
+): { key: string; link: MapLink } | null {
+  if (!links) return null;
+  const exactKey = mapLinkKey(pageNumber, mapLabel);
+  if (links[exactKey]) return { key: exactKey, link: links[exactKey] };
+  const near = Object.entries(links).filter(([key]) => {
+    const split = key.indexOf('|');
+    return Number(key.slice(0, split)) === pageNumber && labelsMatch(key.slice(split + 1), mapLabel);
+  });
+  return near.length === 1 ? { key: near[0][0], link: near[0][1] } : null;
+}
+
+/** The scanned map a saved reference points to: exactly, or a single same-page map whose title matches. */
+export function findMap<T extends MapRef>(maps: T[], ref: MapRef): T | undefined {
+  const exact = maps.find((m) => sameMap(m, ref));
+  if (exact) return exact;
+  const near = maps.filter(
+    (m) => m.fileName === ref.fileName && m.pageNumber === ref.pageNumber && labelsMatch(m.mapLabel, ref.mapLabel)
+  );
+  return near.length === 1 ? near[0] : undefined;
+}
+
 function byUpload(a: ScannedMap, b: ScannedMap): number {
   return a.uploadedAt.localeCompare(b.uploadedAt) || a.fileName.localeCompare(b.fileName) || a.pageNumber - b.pageNumber;
 }
@@ -154,7 +192,7 @@ export function resolvePlayMaps(
   const linked = new Set<string>();
 
   for (const m of ordered) {
-    const link = linksByFile[m.fileName]?.[mapLinkKey(m.pageNumber, m.mapLabel)];
+    const link = findLink(linksByFile[m.fileName], m.pageNumber, m.mapLabel)?.link;
     if (!link) continue;
     const id = refId(m);
     if (link.mode === 'separate') {
@@ -162,7 +200,7 @@ export function resolvePlayMaps(
       ownName.set(id, link.name?.trim() || `${m.mapLabel} (${displayFileName(m.fileName)})`);
       continue;
     }
-    const target = link.target ? byId.get(refId(link.target)) : undefined;
+    const target = link.target ? findMap(ordered, link.target) : undefined;
     if (!target || refId(target) === id) continue; // the other map is gone: play this one on its own
     linked.add(id);
     const targetId = refId(target);
@@ -203,16 +241,39 @@ export function resolvePlayMaps(
     groups.set(r, [...(groups.get(r) ?? []), m]);
   }
 
+  /** Every map these members replaced, along a chain of replacements. */
+  const replacedBy = (members: ScannedMap[]): ScannedMap[] => {
+    const found: ScannedMap[] = [];
+    const pending = members.map(refId);
+    const seen = new Set<string>();
+    while (pending.length > 0) {
+      const was = replaced.get(pending.pop()!);
+      if (!was || seen.has(was)) continue;
+      seen.add(was);
+      found.push(byId.get(was)!);
+      pending.push(was);
+    }
+    return found;
+  };
+
   interface Group {
     rootId: string;
     label: string;
     members: ScannedMap[]; // oldest first
+    replaces: ScannedMap[];
+    /** The oldest upload in the group, replaced maps included: a redraw keeps its original's place. */
+    oldest: ScannedMap;
   }
-  const grouped: Group[] = [...groups.entries()].map(([rootId, members]) => ({
-    rootId,
-    label: labelOf(rootId),
-    members,
-  }));
+  const grouped: Group[] = [...groups.entries()].map(([rootId, members]) => {
+    const replaces = replacedBy(members);
+    return {
+      rootId,
+      label: labelOf(rootId),
+      members,
+      replaces,
+      oldest: [...members, ...replaces].sort(byUpload)[0],
+    };
+  });
 
   // Same name still clashing: the oldest keeps the name, later ones get their
   // file name added (and a number, if that is taken too), and an unchosen
@@ -224,7 +285,7 @@ export function resolvePlayMaps(
     for (let n = 2; holderOf.has(normalizeMapLabel(name)); n++) name = `${base} ${n}`;
     return name;
   };
-  for (const group of [...grouped].sort((a, b) => byUpload(a.members[0], b.members[0]))) {
+  for (const group of [...grouped].sort((a, b) => byUpload(a.oldest, b.oldest))) {
     const first = holderOf.get(normalizeMapLabel(group.label));
     if (!first) {
       holderOf.set(normalizeMapLabel(group.label), group);
@@ -261,22 +322,10 @@ export function resolvePlayMaps(
         }
       }
     }
-    // Every map this group's members replaced, along a chain of replacements.
-    const replaces: MapRef[] = [];
-    const pending = group.members.map(refId);
-    const seenReplaced = new Set<string>();
-    while (pending.length > 0) {
-      const was = replaced.get(pending.pop()!);
-      if (!was || seenReplaced.has(was)) continue;
-      seenReplaced.add(was);
-      const m = byId.get(was)!;
-      replaces.push({ fileName: m.fileName, pageNumber: m.pageNumber, mapLabel: m.mapLabel });
-      pending.push(was);
-    }
     return {
       mapLabel: group.label,
       roomKeys,
-      replaces,
+      replaces: group.replaces.map((m) => ({ fileName: m.fileName, pageNumber: m.pageNumber, mapLabel: m.mapLabel })),
       sources: [...group.members].reverse().map((m) => ({
         fileName: m.fileName,
         pageNumber: m.pageNumber,

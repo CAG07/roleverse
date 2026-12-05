@@ -43,6 +43,7 @@ import {
   getMapPosition,
   inPlayMatches,
   listCampaignMaps,
+  loadCampaignMaps,
   mapOfPosition,
   saveMapPosition,
   type MapRoomRecord,
@@ -168,7 +169,7 @@ export async function executeUpdateLocation(
   // Only map rows from maps in play: a replaced map, or a room a newer sheet
   // redraws, would otherwise come back as the layout.
   const results = inPlayMatches(
-    await listCampaignMaps(context.campaignId),
+    await loadCampaignMaps(context.campaignId),
     await searchCampaignPriorityContent(query, {
       campaignId: context.campaignId,
       sourceTypes: ['user_pdf'],

@@ -11,6 +11,8 @@ import { useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import {
   displayFileName,
+  findLink,
+  findMap,
   mapLinkKey,
   normalizeMapLabel,
   sameMap,
@@ -44,6 +46,8 @@ interface ChoiceItem {
   /** The older same-named map this one could add to or replace, if there is one. */
   other: ScannedMap | null;
   link: MapLink | undefined;
+  /** The key the choice is saved under (may differ from this map's current label). */
+  linkKey: string | undefined;
   conflict: MapConflict | undefined;
 }
 
@@ -62,7 +66,14 @@ const SAVE_ATTEMPTS = 4;
  * writes only if the row hasn't changed since it was read, trying again if it
  * has (another tab saving, or the scan saving progress).
  */
-async function saveMapLink(campaignId: string, fileName: string, key: string, link: MapLink | null): Promise<boolean> {
+async function saveMapLink(
+  campaignId: string,
+  fileName: string,
+  key: string,
+  link: MapLink | null,
+  /** The key the choice was saved under before, when the map's title has since been read differently. */
+  oldKey?: string
+): Promise<boolean> {
   const supabase = createClient();
   for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt++) {
     const { data: row, error: readError } = await supabase
@@ -74,6 +85,7 @@ async function saveMapLink(campaignId: string, fileName: string, key: string, li
     if (readError || !row) return false;
     const current = (row.map_links ?? {}) as MapLinks;
     const next: MapLinks = { ...current };
+    if (oldKey && oldKey !== key) delete next[oldKey];
     if (link) next[key] = link;
     else delete next[key];
     const { data: written, error: writeError } = await supabase
@@ -98,15 +110,33 @@ function describeLink(link: MapLink, otherFile: string | null): string {
     : `Replaces the map of the same name in ${otherFile}, which is hidden in play but not deleted.`;
 }
 
+/**
+ * Saved choices of this file that no longer match any of its maps (a re-read
+ * named a map too differently to be recognised), so the owner can remove them.
+ */
+function orphanChoices(fileName: string, data: MapChoiceData): { key: string; label: string }[] {
+  const fileLinks = data.links[fileName] ?? {};
+  const used = new Set(
+    data.scanned
+      .filter((m) => m.fileName === fileName)
+      .map((m) => findLink(fileLinks, m.pageNumber, m.mapLabel)?.key)
+      .filter((k): k is string => !!k)
+  );
+  return Object.keys(fileLinks)
+    .filter((key) => !used.has(key))
+    .map((key) => ({ key, label: key.slice(key.indexOf('|') + 1) }));
+}
+
 /** This file's maps that clash with, or are linked to, a map in another upload. */
 function choiceItems(fileName: string, data: MapChoiceData): ChoiceItem[] {
   const fileLinks = data.links[fileName] ?? {};
   return data.scanned
     .filter((m) => m.fileName === fileName)
     .map((map): ChoiceItem => {
-      const link = fileLinks[mapLinkKey(map.pageNumber, map.mapLabel)];
+      const found = findLink(fileLinks, map.pageNumber, map.mapLabel);
+      const link = found?.link;
       const conflict = data.conflicts.find((c) => sameMap(c.map, map));
-      const linkedTarget = link?.target ? data.scanned.find((m) => sameMap(m, link.target as MapRef)) : undefined;
+      const linkedTarget = link?.target ? findMap(data.scanned, link.target as MapRef) : undefined;
       const sameName = data.scanned
         .filter(
           (m) =>
@@ -117,7 +147,7 @@ function choiceItems(fileName: string, data: MapChoiceData): ChoiceItem[] {
         .sort((a, b) => a.uploadedAt.localeCompare(b.uploadedAt));
       const other =
         linkedTarget ?? (conflict ? data.scanned.find((m) => sameMap(m, conflict.other)) : undefined) ?? sameName[0];
-      return { map, other: other ?? null, link, conflict };
+      return { map, other: other ?? null, link, linkKey: found?.key, conflict };
     })
     .filter((item) => item.link || item.conflict);
 }
@@ -195,12 +225,13 @@ export default function MapLinkChoices({ campaignId, fileName, data, onChanged }
   const [error, setError] = useState('');
 
   const items = choiceItems(fileName, data);
-  if (items.length === 0) return null;
+  const orphans = orphanChoices(fileName, data);
+  if (items.length === 0 && orphans.length === 0) return null;
 
-  const save = async (item: ChoiceItem, link: MapLink | null) => {
+  const write = async (key: string, link: MapLink | null, oldKey?: string) => {
     setSaving(true);
     setError('');
-    const saved = await saveMapLink(campaignId, fileName, mapLinkKey(item.map.pageNumber, item.map.mapLabel), link);
+    const saved = await saveMapLink(campaignId, fileName, key, link, oldKey);
     setSaving(false);
     if (!saved) {
       setError('Could not save the choice. Please try again.');
@@ -209,9 +240,22 @@ export default function MapLinkChoices({ campaignId, fileName, data, onChanged }
     setEditing(null);
     onChanged();
   };
+  // Saved under the map's current title, replacing any key from an earlier reading of it.
+  const save = (item: ChoiceItem, link: MapLink | null) =>
+    write(mapLinkKey(item.map.pageNumber, item.map.mapLabel), link, item.linkKey);
 
   return (
     <div className={styles.choices}>
+      {orphans.map((orphan) => (
+        <div key={orphan.key} className={styles.item}>
+          <p className={styles.text}>
+            A saved choice for “{orphan.label}” no longer matches a map in this file, so it isn&apos;t used.
+          </p>
+          <button type="button" className={styles.btnPlain} disabled={saving} onClick={() => void write(orphan.key, null)}>
+            Remove
+          </button>
+        </div>
+      ))}
       {items.map((item) => {
         const id = mapLinkKey(item.map.pageNumber, item.map.mapLabel);
         const otherFile = item.other ? displayFileName(item.other.fileName) : null;

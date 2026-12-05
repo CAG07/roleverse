@@ -156,9 +156,15 @@ async function loadScanInfo(
 
 /**
  * Every map used in play in this campaign: the scanned maps with the owner's
- * add/replace/separate choices applied (lib/rag/map-links.ts).
+ * add/replace/separate choices applied (lib/rag/map-links.ts). Empty when
+ * the maps can't be loaded; see loadCampaignMaps to tell that apart.
  */
 export async function listCampaignMaps(campaignId: string): Promise<CampaignMap[]> {
+  return (await loadCampaignMaps(campaignId)) ?? [];
+}
+
+/** The maps in play, or null when they couldn't be loaded (a query failed). */
+export async function loadCampaignMaps(campaignId: string): Promise<CampaignMap[] | null> {
   const supabase = await createClient();
   const [{ data, error }, scans] = await Promise.all([
     supabase
@@ -170,7 +176,7 @@ export async function listCampaignMaps(campaignId: string): Promise<CampaignMap[
       .eq('metadata->>mapOverview', 'true'),
     loadScanInfo(supabase, campaignId),
   ]);
-  if (error || !data) return [];
+  if (error || !data) return null;
   const scanned = (data as MapRow[])
     .map((row) => {
       const fileName = String(row.metadata.title);
@@ -188,9 +194,14 @@ export async function listCampaignMaps(campaignId: string): Promise<CampaignMap[
 /**
  * Keeps only search matches that are part of the maps in play: map rows from
  * a replaced map, or a room a newer sheet of the same map redraws, are left
- * out. Non-map matches pass through.
+ * out. Non-map matches pass through, and everything passes when the maps
+ * couldn't be loaded (null): better the unfiltered text than none this turn.
  */
-export function inPlayMatches<T extends { metadata: Record<string, unknown> }>(maps: CampaignMap[], matches: T[]): T[] {
+export function inPlayMatches<T extends { metadata: Record<string, unknown> }>(
+  maps: CampaignMap[] | null,
+  matches: T[]
+): T[] {
+  if (maps === null) return matches;
   return matches.filter((m) => m.metadata?.category !== 'map_layout' || isMapRowInPlay(maps, m.metadata));
 }
 
@@ -338,13 +349,19 @@ export function formatPosition(
 /**
  * The map around a room: a zoomed crop of its saved page image centred on the
  * room with its number circled, or the whole page when the scan didn't record
- * where the room is, plus the map's legend when its place is known. Null when
- * the page has no saved image (scanned before images were saved).
+ * where the room is, plus the map's legend when its place is known and
+ * includeLegend is set. Null when the page has no saved image (scanned before
+ * images were saved).
  */
-export async function roomMapView(userId: string, campaignId: string, room: MapRoomRecord): Promise<MapView | null> {
+export async function roomMapView(
+  userId: string,
+  campaignId: string,
+  room: MapRoomRecord,
+  includeLegend = true
+): Promise<MapView | null> {
   const supabase = await createClient();
   return loadMapView(supabase, mapImagePath(userId, campaignId, room.fileName, room.pageNumber), room.position, {
-    legend: room.legendBox,
+    legend: includeLegend ? room.legendBox : null,
     mark: room.position,
   });
 }
@@ -439,8 +456,8 @@ export async function regionMapView(
 }
 
 export interface MapContext {
-  /** The maps in play this turn. */
-  maps: CampaignMap[];
+  /** The maps in play this turn; null when they couldn't be loaded. */
+  maps: CampaignMap[] | null;
   knownMaps: string;
   currentPosition: string;
   /** The map around the party's room, shown to the Game Master with the player's message. */
@@ -452,14 +469,15 @@ export interface MapContext {
  * maps and, if one is saved, the party's current room with its neighbours and
  * a view of the map around it. Empty for a campaign with no maps.
  *
- * includeView: whether to load the map view. The Game Master asks for it only
- * on a session's first turn; after that it gets a view when the party moves
- * (updateLocation) or when it asks (viewMap), which keeps each turn cheaper.
+ * includeLegend: whether the view carries the map's legend. The Game Master
+ * asks for it on a session's first turn; a move (updateLocation) brings it
+ * again, so later turns skip it and stay a little cheaper.
  */
-export async function fetchMapContext(campaignId: string, userId: string, includeView = true): Promise<MapContext> {
+export async function fetchMapContext(campaignId: string, userId: string, includeLegend = true): Promise<MapContext> {
   const empty: MapContext = { maps: [], knownMaps: '', currentPosition: '', currentView: null };
   try {
-    const maps = await listCampaignMaps(campaignId);
+    const maps = await loadCampaignMaps(campaignId);
+    if (maps === null) return { ...empty, maps: null };
     if (maps.length === 0) return empty;
 
     // Restore on the map holding the exact scanned map it was saved on, so a
@@ -468,7 +486,7 @@ export async function fetchMapContext(campaignId: string, userId: string, includ
     const savedMap = mapOfPosition(maps, position);
     const found =
       position && savedMap ? await findMapRoom(campaignId, savedMap.mapLabel, position.roomKey, [savedMap]) : null;
-    const view = found && includeView ? await roomMapView(userId, campaignId, found.room) : null;
+    const view = found ? await roomMapView(userId, campaignId, found.room, includeLegend) : null;
 
     return {
       maps,
@@ -479,6 +497,6 @@ export async function fetchMapContext(campaignId: string, userId: string, includ
     };
   } catch (err) {
     console.warn('[map-rooms] Failed to load map context:', err);
-    return empty;
+    return { ...empty, maps: null };
   }
 }

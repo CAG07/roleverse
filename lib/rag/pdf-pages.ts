@@ -77,6 +77,37 @@ export async function renderPageThumbnails(fileBuffer: Buffer): Promise<PageImag
   return thumbnails;
 }
 
+/** Largest uploaded map image read, in pixels (about 7000×7000); decoding takes about 4 bytes a pixel. */
+const MAX_IMAGE_PIXELS = 50_000_000;
+
+/**
+ * An image's width and height from its header (PNG, GIF or JPEG), without
+ * decoding it. Null when the format isn't recognised.
+ */
+export function imageDimensions(buf: Buffer): { width: number; height: number } | null {
+  // PNG: signature, then the IHDR chunk with width and height.
+  if (buf.length >= 24 && buf.readUInt32BE(0) === 0x89504e47) {
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  }
+  // GIF: "GIF8", then the logical screen width and height.
+  if (buf.length >= 10 && buf.toString('ascii', 0, 4) === 'GIF8') {
+    return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
+  }
+  // JPEG: walk the segments to the start-of-frame, which holds the size.
+  if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 9 < buf.length) {
+      if (buf[offset] !== 0xff) return null;
+      const marker = buf[offset + 1];
+      const length = buf.readUInt16BE(offset + 2);
+      const isStartOfFrame = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+      if (isStartOfFrame) return { width: buf.readUInt16BE(offset + 7), height: buf.readUInt16BE(offset + 5) };
+      offset += 2 + length;
+    }
+  }
+  return null;
+}
+
 /** The full page plus four overlapping zoomed tiles (2×2) of one map page. */
 export async function renderMapPage(fileBuffer: Buffer, pageNumber: number): Promise<MapPageImages> {
   const pdf = await getDocumentProxy(new Uint8Array(fileBuffer));
@@ -92,6 +123,15 @@ export async function renderMapPage(fileBuffer: Buffer, pageNumber: number): Pro
  * the full view and tiles match what a PDF page gets. It is page 1.
  */
 export async function renderImageMap(fileBuffer: Buffer): Promise<MapPageImages> {
+  // Checked from the file header before decoding: a huge image would use up
+  // the server's memory while decoding and end the request without a result.
+  const size = imageDimensions(fileBuffer);
+  if (size && size.width * size.height > MAX_IMAGE_PIXELS) {
+    throw new UserFacingError(
+      `This image is too large to read (${size.width}×${size.height} pixels). Save it at a smaller size, ` +
+        'for example 6000 pixels on its longest side, and upload it again.'
+    );
+  }
   let image;
   try {
     image = await loadImage(fileBuffer);

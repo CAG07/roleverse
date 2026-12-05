@@ -19,7 +19,14 @@ const MAP_CHANGE_QUESTION =
   'The Game Master may add new rooms, doors, passages, stairs or features to the module and its maps, ' +
   'or change the established map layout, beyond what the module shows.';
 
-/** How close an upload's text must be to the question to be shown. A starting value; tune after play. */
+/**
+ * How close an upload's text must be to the question to be shown. A deliberate,
+ * owner-approved exception to the project's 0.3 match threshold, for this one
+ * per-turn search only: at 0.3 a fixed question about rooms and doors matches
+ * ordinary room descriptions every turn, under a heading the Game Master is
+ * told to follow. The shared 0.3 default and the match function are unchanged.
+ * A starting value; tune after play.
+ */
 const MAP_CHANGE_MIN_SIMILARITY = 0.5;
 const MAP_CHANGE_MAX_NOTES = 2;
 

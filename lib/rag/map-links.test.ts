@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  findLink,
   isMapRowInPlay,
   mapLinkKey,
   playMapOfPosition,
@@ -185,5 +186,33 @@ describe('deleted uploads and stale rows', () => {
     expect(isMapRowInPlay(addedMaps, row(overlap, '14'))).toBe(true);
     expect(isMapRowInPlay(addedMaps, row(entrance, '19'))).toBe(true);
     expect(isMapRowInPlay(addedMaps, row(entrance))).toBe(true);
+  });
+});
+
+describe('choices across re-reads and later uploads', () => {
+  it('keeps a choice when a re-read words the map title a little differently', () => {
+    const links: MapLinks = { [mapLinkKey(1, 'Entrance Level (EL)')]: { mode: 'replace', target } };
+    expect(findLink(links, 1, 'Entrance Level')?.link.mode).toBe('replace');
+    expect(findLink(links, 2, 'Entrance Level')).toBeNull();
+    expect(findLink(links, 1, 'Upper Level')).toBeNull();
+
+    const reread = { ...redraw, mapLabel: 'Entrance Level' };
+    const movedTarget = { ...entrance, mapLabel: 'Entrance Level EL' };
+    const { playMaps } = resolvePlayMaps([movedTarget, reread], {
+      [redraw.fileName]: { [mapLinkKey(1, 'Entrance Level (EL)')]: { mode: 'replace', target } },
+    });
+    expect(playMaps).toHaveLength(1);
+    expect(playMaps[0].sources[0].fileName).toBe(redraw.fileName);
+  });
+
+  it("keeps a replacement's name when an unchosen same-named upload came between", () => {
+    const between = map('150-Entrance_Level.png', 'Entrance Level (EL)', ['60'], '2026-11-01T00:00:00Z');
+    const { playMaps, conflicts } = resolvePlayMaps([entrance, between, redraw], {
+      [redraw.fileName]: { [mapLinkKey(1, redraw.mapLabel)]: { mode: 'replace', target } },
+    });
+    const byFile = (f: string) => playMaps.find((m) => m.sources[0].fileName === f)!;
+    expect(byFile(redraw.fileName).mapLabel).toBe('Entrance Level (EL)');
+    expect(byFile(between.fileName).mapLabel).toBe('Entrance Level (EL) (Entrance_Level.png)');
+    expect(conflicts.map((c) => c.map.fileName)).toEqual([between.fileName]);
   });
 });
