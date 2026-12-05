@@ -102,10 +102,9 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-/** The crop rectangle for a room view, kept inside the image. share is the
- * crop's side as a share of the page's long edge. */
-export function roomViewRect(width: number, height: number, point: MapPoint, share = ROOM_VIEW_SHARE): MapRect {
-  const side = Math.round(Math.max(width, height) * share);
+/** The crop rectangle for a room view, kept inside the image. */
+export function roomViewRect(width: number, height: number, point: MapPoint): MapRect {
+  const side = Math.round(Math.max(width, height) * ROOM_VIEW_SHARE);
   const cropWidth = Math.min(side, width);
   const cropHeight = Math.min(side, height);
   const centreX = clamp(point.x, 0, 1) * width;
@@ -182,14 +181,11 @@ export function markRing(
 export interface ViewOptions {
   /** Draw a red ring around this point (a room's number), so the model knows which room is meant. */
   mark?: MapPoint | null;
-  /** Scale small crops up to the full view size, for close reading of small marks. */
-  enlarge?: boolean;
 }
 
 /** One crop of a loaded page image as a PNG view. */
 export async function viewOf(image: Image, rect: MapRect, options: ViewOptions = {}): Promise<MapView> {
-  const fit = VIEW_LONG_EDGE / Math.max(rect.width, rect.height);
-  const scale = options.enlarge ? fit : Math.min(1, fit);
+  const scale = Math.min(1, VIEW_LONG_EDGE / Math.max(rect.width, rect.height));
   const canvas = createCanvas(Math.round(rect.width * scale), Math.round(rect.height * scale));
   const ctx = canvas.getContext('2d');
   ctx.drawImage(image, rect.x, rect.y, rect.width, rect.height, 0, 0, canvas.width, canvas.height);

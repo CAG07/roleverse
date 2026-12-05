@@ -49,10 +49,6 @@ interface MapPageResult {
   mapsFound: number;
   truncated: boolean;
   read: boolean;
-  /** Rooms still to check one by one, and how many have been. */
-  roomsToCheck?: unknown[];
-  roomsChecked?: number;
-  roomsUnchecked?: number;
 }
 
 /** Saved progress of one file's map reading (GET/POST .../modules/maps, lib/rag/map-scans.ts). */
@@ -78,11 +74,7 @@ function plural(count: number, word: string): string {
 /** Final status line after every map page has been read. */
 function describeMapResults(results: MapPageResult[]): string {
   const maps = results.reduce((sum, r) => sum + r.mapsFound, 0);
-  const checked = results.reduce((sum, r) => sum + (r.roomsChecked ?? 0), 0);
   const parts = [`${plural(maps, 'map')} read`];
-  if (checked > 0) parts.push(`${plural(checked, 'room')} checked one by one`);
-  const unchecked = results.reduce((sum, r) => sum + (r.roomsUnchecked ?? 0), 0);
-  if (unchecked > 0) parts.push(`${plural(unchecked, 'room')} could not be checked and keep the first reading`);
   const unreadable = results.filter((r) => !r.read).map((r) => r.pageNumber);
   if (unreadable.length > 0) parts.push(`could not read page ${unreadable.join(', ')}`);
   const truncated = results.filter((r) => r.truncated).map((r) => r.pageNumber);
@@ -90,20 +82,11 @@ function describeMapResults(results: MapPageResult[]): string {
   return parts.join('; ');
 }
 
-/** Which page the scan is on and whether it is reading it or checking its rooms. */
+/** Which map page the scan is reading. */
 function describeReading(scan: MapScan): string {
   const total = scan.mapPages.length;
-  for (const [index, pageNumber] of scan.mapPages.entries()) {
-    const where = total === 1 ? 'the map' : `map page ${index + 1} of ${total}`;
-    const result = scan.pageResults.find((r) => r.pageNumber === pageNumber);
-    if (!result) return `Reading ${where}…`;
-    const left = result.roomsToCheck?.length ?? 0;
-    if (left > 0) {
-      const checked = result.roomsChecked ?? 0;
-      return `Checking rooms on ${where} (${checked} of ${checked + left})…`;
-    }
-  }
-  return 'Finishing…';
+  if (total === 1) return 'Reading the map…';
+  return `Reading map page ${Math.min(scan.pageResults.length + 1, total)} of ${total}…`;
 }
 
 function describeScan(scan: MapScan): string {
@@ -541,7 +524,7 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
         PDF, plain text, or Markdown files are indexed automatically after upload. The Game
         Master uses them to run your module, and the Rules Arbiter uses them for rules questions,
         ahead of the built-in rules. Maps in PDFs, and map images (PNG, JPG, GIF) you upload for
-        extra levels or rooms, are read room by room. Everything you upload here is treated as
+        extra levels or rooms, are read automatically. Everything you upload here is treated as
         part of the module; when two uploads disagree, the newer one wins. PDFs still need a real
         text layer; fully scanned PDFs can&apos;t be indexed. Up to 50MB per file, 100MB total
         per campaign.

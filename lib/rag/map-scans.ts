@@ -2,8 +2,7 @@
 // Saved progress of reading one module PDF's maps (public.module_map_scans),
 // so an interrupted scan resumes the next time the campaign is opened.
 //
-// Every step (finding map pages, reading one page, checking a batch of a
-// page's rooms) first claims the scan:
+// Every step (finding map pages, reading one page) first claims the scan:
 // claimed_at is set only if no other request holds a fresh claim. A claim
 // older than CLAIM_TIMEOUT_MS (the maps route's 5-minute limit) is treated as
 // abandoned. A step that can't claim the scan returns "busy", and the panel
@@ -11,7 +10,6 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { IndexMapPageResult } from './index-map-pages';
-import { ROOMS_PER_CHECK_STEP, type RoomToCheck } from './map-room-check';
 import type { MapLinks } from './map-links';
 import { MAP_SCAN_VERSION } from './map-scan-version';
 
@@ -75,47 +73,10 @@ export function toMapScan(row: MapScanRow, now = Date.now()): MapScan {
   };
 }
 
-export type MapScanStep =
-  | { kind: 'read'; pageNumber: number }
-  | { kind: 'check'; pageNumber: number; rooms: RoomToCheck[] };
-
-/**
- * The scan's next step, in page order: read a page that hasn't been read, or
- * check the next batch of a read page's rooms. Null when everything is done.
- */
-export function nextStep(scan: Pick<MapScan, 'mapPages' | 'pageResults'>): MapScanStep | null {
-  for (const pageNumber of scan.mapPages) {
-    const result = scan.pageResults.find((r) => r.pageNumber === pageNumber);
-    if (!result) return { kind: 'read', pageNumber };
-    if (result.roomsToCheck && result.roomsToCheck.length > 0) {
-      return { kind: 'check', pageNumber, rooms: result.roomsToCheck.slice(0, ROOMS_PER_CHECK_STEP) };
-    }
-  }
-  return null;
-}
-
-/**
- * A page's result after a batch of its rooms was tried: every tried room
- * leaves the queue; those that were checked count as checked, the rest as
- * left unchecked (they keep their first reading), so a failure shows.
- */
-export function afterRoomCheck(
-  result: IndexMapPageResult,
-  tried: RoomToCheck[],
-  checked: RoomToCheck[]
-): IndexMapPageResult {
-  const key = (r: RoomToCheck) => `${r.mapLabel}|${r.roomKey}`;
-  const triedKeys = new Set(tried.map(key));
-  const checkedKeys = new Set(checked.map(key));
-  const remaining = (result.roomsToCheck ?? []).filter((r) => !triedKeys.has(key(r)));
-  const removed = (result.roomsToCheck ?? []).filter((r) => triedKeys.has(key(r)));
-  const succeeded = removed.filter((r) => checkedKeys.has(key(r))).length;
-  return {
-    ...result,
-    roomsToCheck: remaining,
-    roomsChecked: (result.roomsChecked ?? 0) + succeeded,
-    roomsUnchecked: (result.roomsUnchecked ?? 0) + (removed.length - succeeded),
-  };
+/** The next map page that hasn't been read yet, or null when all are done. */
+export function nextUnreadPage(scan: Pick<MapScan, 'mapPages' | 'pageResults'>): number | null {
+  const done = new Set(scan.pageResults.map((r) => r.pageNumber));
+  return scan.mapPages.find((page) => !done.has(page)) ?? null;
 }
 
 export async function listMapScans(supabase: SupabaseClient, campaignId: string): Promise<MapScan[]> {
@@ -220,7 +181,7 @@ export async function recordPageResult(
     ? [...scan.pageResults.filter((r) => r.pageNumber !== result.pageNumber), result]
     : scan.pageResults;
   const updated: MapScan = { ...scan, pageResults, busy: false };
-  updated.status = nextStep(updated) === null ? 'done' : 'reading';
+  updated.status = nextUnreadPage(updated) === null ? 'done' : 'reading';
 
   const { error } = await supabase
     .from('module_map_scans')

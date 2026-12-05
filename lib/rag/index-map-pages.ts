@@ -15,8 +15,7 @@
 // can be shown the map around the party's room during play.
 //
 // An uploaded map image (PNG, JPG, GIF) is one map page (page 1), named after
-// its file. After a page is read, its rooms are listed in roomsToCheck and
-// checked one by one (lib/rag/map-room-check.ts).
+// its file.
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { embedBatch } from './embed';
@@ -31,7 +30,6 @@ import {
   type MapTranscription,
 } from './map-vision';
 import { isImageMapFile, mapNameFromFile } from './module-file-types';
-import type { RoomToCheck } from './map-room-check';
 import type { ChunkMetadata } from './types';
 
 export interface MapPageContext {
@@ -51,12 +49,6 @@ export interface IndexMapPageResult {
   truncated: boolean;
   /** False when the page couldn't be read at all (API or parse failure). */
   read: boolean;
-  /** Rooms read but not yet checked one by one (map-room-check.ts). */
-  roomsToCheck?: RoomToCheck[];
-  /** Rooms already checked one by one. */
-  roomsChecked?: number;
-  /** Rooms whose check failed; they keep their first reading. */
-  roomsUnchecked?: number;
 }
 
 /** Removes this file's map chunks — every page, or just one page. */
@@ -201,7 +193,5 @@ export async function indexMapPage(ctx: MapPageContext, pageNumber: number): Pro
     roomsFound: reading.maps.reduce((sum, m) => sum + m.rooms.length, 0),
     truncated: reading.truncated,
     read: true,
-    roomsToCheck: reading.maps.flatMap((m) => m.rooms.map((r) => ({ mapLabel: m.mapLabel, roomKey: r.key }))),
-    roomsChecked: 0,
   };
 }

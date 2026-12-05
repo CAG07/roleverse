@@ -19,7 +19,6 @@ export const AI_DAILY_QUOTAS = {
   module_ingest: { limit: 5, label: 'file indexing runs' },
   map_scan_start: { limit: 10, label: 'map scans started' },
   map_page_read: { limit: 60, label: 'map pages read' },
-  map_room_check: { limit: 300, label: 'map rooms checked' },
 } as const;
 
 export type AiQuotaAction = keyof typeof AI_DAILY_QUOTAS;

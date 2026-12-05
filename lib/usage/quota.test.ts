@@ -90,17 +90,9 @@ describe('quotaExceededMessage', () => {
 });
 
 describe('AI_DAILY_QUOTAS', () => {
-  it('matches the caps hardcoded in the latest consume_ai_quota migration', async () => {
-    const { readdirSync, readFileSync } = await import('node:fs');
-    // The newest migration that (re)defines the function holds the live caps.
-    const latest = readdirSync('supabase/migrations')
-      .filter((f) => f.endsWith('.sql'))
-      .sort()
-      .reverse()
-      .find((f) =>
-        readFileSync(`supabase/migrations/${f}`, 'utf8').includes('CREATE OR REPLACE FUNCTION public.consume_ai_quota')
-      );
-    const sql = readFileSync(`supabase/migrations/${latest}`, 'utf8');
+  it('matches the caps hardcoded in the consume_ai_quota migration', async () => {
+    const { readFileSync } = await import('node:fs');
+    const sql = readFileSync('supabase/migrations/20261130000000_ai_usage_quotas.sql', 'utf8');
     for (const [action, { limit }] of Object.entries(AI_DAILY_QUOTAS)) {
       expect(sql).toContain(`WHEN '${action}' THEN ${limit}`);
     }

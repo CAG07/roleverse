@@ -311,7 +311,7 @@ export function formatKnownMaps(maps: Pick<CampaignMap, 'mapLabel' | 'roomKeys'>
 }
 
 export const SCAN_NOTES_HEADING =
-  'Scan notes (a machine reading of the map, checked room by room; where the map picture shows something different, the picture is right):';
+  'Scan notes (a machine reading of the map; where the map picture shows something different, the picture is right):';
 
 /**
  * The party's current room (or the room they are beside, in an unnumbered

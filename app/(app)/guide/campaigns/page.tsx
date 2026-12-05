@@ -44,7 +44,7 @@ export default function CampaignsGuide() {
       </p>
       <p>
         Everything you upload is treated as part of the module, including extra levels or rooms
-        you add. Maps in a PDF are found and read automatically, room by room. You can also
+        you add. Maps in a PDF are found and read automatically. You can also
         upload a map as an image (PNG, JPG, or GIF): you&apos;ll be asked for a map name, such as
         &quot;Level 4 Tower Top&quot;, which is how the Game Master will refer to it. Which level
         is above or below another is read from the stairs and markers printed on the maps; to

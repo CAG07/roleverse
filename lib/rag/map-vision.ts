@@ -12,15 +12,11 @@
 //    (Palace of the Silver Princess prints the Upper Level and the Guard Tower
 //    Level side by side, both numbering rooms from 1), so each map on the page
 //    comes back separately and room numbers are never merged across maps.
-// 3. Every room is then checked on its own, wall by wall, against a close-up
-//    of the map (lib/rag/map-room-check.ts, using checkRoomPrompt and
-//    parseCheckedRoom here), because one reading of a 40-room page misses
-//    doors, stairs and features.
 //
 // Runs once per upload, never per turn. The Game Master reads the picture
 // first and these notes second (see the "Map Layout Reading" prompt block in
-// lib/mcp/agents/game-master.ts); reading uses the vision model at high effort
-// because play depends on it.
+// lib/mcp/agents/game-master.ts); reading uses the vision model because play
+// depends on it, at medium effort (see transcribeMapPage).
 
 import Anthropic from '@anthropic-ai/sdk';
 import type { MapPageImages, PageImage } from './pdf-pages';
@@ -96,54 +92,6 @@ Rules:
 - Do not guess. If a number is hard to read, give your best reading followed by "?" (for example "2?").
 - If the page holds no map, respond {"maps": []}.`;
 
-/** Room for the model's thinking plus one room's wall-by-wall answer. */
-const CHECK_MAX_TOKENS = 24_000;
-
-/**
- * The prompt for checking one room on its own (see map-room-check.ts). The
- * images before it are a close-up and a wider view with the room's number
- * circled in red, then the legend when there is one.
- */
-export function checkRoomPrompt(input: {
-  mapLabel: string;
-  roomKey: string;
-  firstReading: string;
-  claimsFromOthers: string[];
-  hasLegend: boolean;
-}): string {
-  const claims =
-    input.claimsFromOthers.length > 0
-      ? `\nOther rooms' readings say:\n${input.claimsFromOthers.map((c) => `- ${c}`).join('\n')}\nCheck each of these on the map: confirm it or leave it out.\n`
-      : '';
-  return `The images above show Room ${input.roomKey} on the map "${input.mapLabel}" from a tabletop RPG module: first a close-up, then a wider view for following corridors${input.hasLegend ? ', then the map\'s printed legend' : ''}. A red circle marks the room's number in both views (if the circle misses the number, find the printed "${input.roomKey}" yourself).
-
-A first, quick reading of the whole page recorded this for the room, and it may be wrong or incomplete:
-
-${input.firstReading}
-${claims}
-Read the room again, carefully, from the map itself.${input.hasLegend ? ' Use the legend to identify every symbol.' : ''} North is the top of the image unless the map prints a compass rose pointing elsewhere. Go round the room's outline wall by wall (north, northeast, east, southeast, south, southwest, west, northwest; skip walls the room doesn't have) and note every door, secret door, opening, archway, portcullis, window, curtain and stair in each. Follow each way out to where it leads: along corridors, cave passages and stairs, to the next rooms, junctions and dead ends. Note every symbol inside the room and where it is.
-
-Respond with ONLY one JSON object (no markdown fences, no commentary):
-
-{
-  "key": "${input.roomKey}",
-  "notes": string,      // up to four sentences: shape and size, every feature and symbol in the room and which wall or end it is at, and where stairs run and what is at each end
-  "walls": [ { "wall": string, "what": string } ],  // one entry per wall the room has, e.g. { "wall": "northwest", "what": "a door at the top of a stair climbing north" } or { "wall": "south", "what": "solid" }
-  "exits": [
-    {
-      "to": string,                // an adjacent room key on this map, or "corridor" / "outside"
-      "via": string,               // one of: open, door, double door, secret door, false door, portcullis, archway, curtain, stairs up, stairs down, trap door, other
-      "direction": string | null,  // the wall it is in
-      "to_level": string | null,   // only when it leads to ANOTHER map
-      "reaches": string[]          // for "corridor" exits: the rooms the corridor and its branches lead to, nearest first; [] otherwise
-    }
-  ],
-  "number_in_closeup": { "x": number, "y": number } | null  // ONLY if the red circle is not on the room's number: where the number actually is in the close-up, 0 to 1 from its top-left; otherwise null
-}
-
-Only list what you can see. Do not guess.`;
-}
-
 export interface MapExit {
   to: string;
   via: string;
@@ -153,17 +101,10 @@ export interface MapExit {
   reaches: string[];
 }
 
-export interface MapWall {
-  wall: string;
-  what: string;
-}
-
 export interface MapRoom {
   key: string;
   notes: string;
   exits: MapExit[];
-  /** Wall by wall, from the room check; empty until the room has been checked. */
-  walls: MapWall[];
   /** Where the room sits on the page (0-1 from the top-left corner); null if not given. */
   position: { x: number; y: number } | null;
 }
@@ -311,15 +252,6 @@ function parseExits(value: unknown, key: string): MapExit[] {
   });
 }
 
-function parseWalls(value: unknown): MapWall[] {
-  return (Array.isArray(value) ? value : []).flatMap((raw): MapWall[] => {
-    if (typeof raw !== 'object' || raw === null) return [];
-    const wall = asString((raw as Record<string, unknown>).wall);
-    const what = asString((raw as Record<string, unknown>).what);
-    return wall && what ? [{ wall, what }] : [];
-  });
-}
-
 /** Parses and normalises the transcription reply; throws on unparseable JSON. */
 export function parseMapTranscription(text: string, pageNumber: number): MapTranscription[] {
   const parsed = JSON.parse(stripCodeFence(text)) as { maps?: unknown };
@@ -338,7 +270,6 @@ export function parseMapTranscription(text: string, pageNumber: number): MapTran
           key,
           notes: asString(room.notes) ?? '',
           exits: parseExits(room.exits, key),
-          walls: [],
           position: asPosition(room.position),
         },
       ];
@@ -358,44 +289,6 @@ export function parseMapTranscription(text: string, pageNumber: number): MapTran
   });
 }
 
-export interface CheckedRoom {
-  notes: string;
-  exits: MapExit[];
-  walls: MapWall[];
-  /** Where the number really is in the close-up (0-1), when the ring missed it. */
-  numberInCloseup: { x: number; y: number } | null;
-}
-
-/** Parses a room check reply; throws on unparseable JSON. */
-export function parseCheckedRoom(text: string, key: string): CheckedRoom {
-  const room = JSON.parse(stripCodeFence(text)) as Record<string, unknown>;
-  if (typeof room !== 'object' || room === null) throw new Error('The room check reply is not an object.');
-  return {
-    notes: asString(room.notes) ?? '',
-    exits: parseExits(room.exits, key),
-    walls: parseWalls(room.walls),
-    numberInCloseup: asPosition(room.number_in_closeup),
-  };
-}
-
-/**
- * One room check call (see map-room-check.ts): the images and the prompt go
- * in, the reply's text comes out. Streamed at high effort, like the page read.
- */
-export async function runRoomCheck(
-  content: Anthropic.Messages.ContentBlockParam[]
-): Promise<{ text: string; truncated: boolean }> {
-  const response = await getClient()
-    .messages.stream({
-      model: getRequiredEnv('ANTHROPIC_VISION_MODEL'),
-      max_tokens: CHECK_MAX_TOKENS,
-      output_config: { effort: 'high' },
-      messages: [{ role: 'user', content }],
-    })
-    .finalMessage();
-  return { text: textOf(response), truncated: response.stop_reason === 'max_tokens' };
-}
-
 /**
  * Reads every map on one page. maps is null on an API or parse failure
  * (logged, never fatal to the rest of the upload); truncated is kept either way.
@@ -413,13 +306,16 @@ export async function transcribeMapPage(images: MapPageImages): Promise<MapPageR
       { type: 'text', text: TRANSCRIBE_PROMPT },
     ];
 
-    // Streamed: a request this large must stream. High effort, since the
-    // Game Master relies on this reading for every room and corridor.
+    // Streamed: a request this large must stream. Medium effort: on the
+    // Silver Princess Entrance Level (54 rooms) Opus 5.5 read the same rooms,
+    // exits and stairs as at high effort, in about 3.3 minutes instead of
+    // 6.2, which is over the maps route's 5-minute limit (Vercel Hobby
+    // caps it there), and with about half the output tokens.
     const response = await getClient()
       .messages.stream({
         model: getRequiredEnv('ANTHROPIC_VISION_MODEL'),
         max_tokens: TRANSCRIBE_MAX_TOKENS,
-        output_config: { effort: 'high' },
+        output_config: { effort: 'medium' },
         messages: [{ role: 'user', content }],
       })
       .finalMessage();
@@ -470,7 +366,6 @@ function formatExit(exit: MapExit): string {
 export function formatMapRoomMarkdown(t: Pick<MapTranscription, 'mapLabel'>, room: MapRoom): string {
   const lines: string[] = [`## ${t.mapLabel} — Room ${room.key}`, ''];
   if (room.notes) lines.push(room.notes);
-  if (room.walls.length > 0) lines.push(`Walls: ${room.walls.map((w) => `${w.wall}: ${w.what}`).join('; ')}`);
   if (room.exits.length > 0) lines.push(`Exits: ${room.exits.map(formatExit).join('; ')}`);
   return lines.join('\n').trim();
 }

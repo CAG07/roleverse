@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  checkRoomPrompt,
   formatMapOverviewMarkdown,
   formatMapRoomMarkdown,
-  parseCheckedRoom,
   parseMapPageClassification,
   parseMapTranscription,
   roomConnections,
@@ -135,7 +133,7 @@ describe('map chunk formatting', () => {
   });
 });
 
-describe('legend and room checks', () => {
+describe('legend, stairs and connections', () => {
   it("reads where the map's legend is printed, and drops a box off the page", () => {
     const read = (legend_box: unknown) =>
       parseMapTranscription(
@@ -147,39 +145,15 @@ describe('legend and room checks', () => {
     expect(read(null)).toBeNull();
   });
 
-  it('parses a room check with its walls and a corrected number position', () => {
-    const checked = parseCheckedRoom(
-      JSON.stringify({
-        key: '14',
-        notes: 'A natural cave with a statue against the west wall.',
-        walls: [
-          { wall: 'northwest', what: 'a door at the top of a stair climbing north' },
-          { wall: 'east', what: 'an opening to the corridor, down a stair' },
-          { wall: 'south' },
-        ],
-        exits: [{ to: 'corridor', via: 'stairs up', direction: 'northwest', to_level: null, reaches: ['9', '13'] }],
-        number_in_closeup: { x: 0.4, y: 0.55 },
-      }),
-      '14'
-    );
-    expect(checked.walls).toEqual([
-      { wall: 'northwest', what: 'a door at the top of a stair climbing north' },
-      { wall: 'east', what: 'an opening to the corridor, down a stair' },
-    ]);
-    expect(checked.exits[0]).toMatchObject({ via: 'stairs up', reaches: ['9', '13'] });
-    expect(checked.numberInCloseup).toEqual({ x: 0.4, y: 0.55 });
-  });
-
-  it('lists walls in the room chunk', () => {
+  it('keeps stairs on a corridor exit in the room chunk', () => {
     const room = {
       key: '14',
       notes: 'A cave.',
-      walls: [{ wall: 'northwest', what: 'door at the top of a stair' }],
-      exits: [{ to: 'corridor', via: 'stairs down', direction: 'east', toLevel: null, reaches: ['15'] }],
+      exits: [{ to: 'corridor', via: 'stairs up', direction: 'east', toLevel: null, reaches: ['15'] }],
       position: null,
     };
     expect(formatMapRoomMarkdown({ mapLabel: 'Entrance Level (EL)' }, room)).toBe(
-      '## Entrance Level (EL) — Room 14\n\nA cave.\nWalls: northwest: door at the top of a stair\nExits: east, stairs down to corridor leading to room 15'
+      '## Entrance Level (EL) — Room 14\n\nA cave.\nExits: east, stairs up to corridor leading to room 15'
     );
   });
 
@@ -193,17 +167,4 @@ describe('legend and room checks', () => {
     ).toEqual(['13', '15']);
   });
 
-  it('names the room, the first reading and what other rooms say in the check prompt', () => {
-    const prompt = checkRoomPrompt({
-      mapLabel: 'Entrance Level (EL)',
-      roomKey: '14',
-      firstReading: 'Exits: east, open to corridor',
-      claimsFromOthers: ['Room 9: Exits: south, door to room 14'],
-      hasLegend: true,
-    });
-    expect(prompt).toContain('Room 14 on the map "Entrance Level (EL)"');
-    expect(prompt).toContain('Exits: east, open to corridor');
-    expect(prompt).toContain('- Room 9: Exits: south, door to room 14');
-    expect(prompt).toContain('legend');
-  });
 });
