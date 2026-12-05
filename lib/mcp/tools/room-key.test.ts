@@ -41,6 +41,26 @@ describe('room key lookup', () => {
     expect(extractKeyedEntry('EL 14: A worship alcove.', 'Room 14', 'EL')).toBe('EL 14: A worship alcove.');
   });
 
+  it('finds entries printed as "Room 14", "AREA 14:", "14 —" or a "Room 14" heading line', () => {
+    const forms = [
+      'Room 14. A worship alcove.\nRoom 15. A long hall.',
+      'ROOM 14: A worship alcove.\nROOM 15: A long hall.',
+      '14 — Worship Alcove. A raised platform.\n15 — Long Hall.',
+      'Area 14\nA worship alcove.\nArea 15\nA long hall.',
+    ];
+    for (const text of forms) {
+      const entry = extractKeyedEntry(text, '14', null);
+      expect(entry, text).toMatch(/14/);
+      expect(entry, text).toMatch(/[Ww]orship [Aa]lcove/);
+      expect(entry, text).not.toMatch(/15/);
+    }
+  });
+
+  it('ignores page numbers and mentions of a room inside a sentence', () => {
+    expect(extractKeyedEntry('end of the page.\n14\nNext page text.', '14', null)).toBeNull();
+    expect(extractKeyedEntry('The door is open. Room 14 is to the north.', '14', null)).toBeNull();
+  });
+
   it('escapes the room key so it is matched literally', () => {
     // Keys are compared without case: the pattern is used case-insensitively.
     expect(extractKeyedEntry('1A. A guard post.', '1A', null)).toBe('1A. A guard post.');

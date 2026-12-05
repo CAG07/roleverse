@@ -31,19 +31,37 @@ export function levelAbbreviation(mapLabel: string): string | null {
   return match ? match[1] : null;
 }
 
+/** Punctuation that can follow a room number in a module's key: "14." "14:" "14)" "14 —". */
+const KEY_MARK = '[.:)–—-]';
+/** Words some modules put before the number: "Room 14.", "AREA 14:". */
+const KEY_WORD = '(room|area|location)';
+
 /**
- * The start of a room's keyed entry: its number, optionally after the level's
- * abbreviation ("14." / "EL 14:" / "14)"), at the start of the text, a line,
- * or right after the end of a sentence (PDF text extraction can run lines
- * together). A mention inside a sentence ("found in room 14. Then…") isn't
- * matched. Written so the same pattern works in JavaScript and in Postgres
- * regular expressions.
+ * The start of a room's keyed entry, at the start of the text, a line, or
+ * right after the end of a sentence (PDF text extraction can run lines
+ * together), optionally after the level's abbreviation:
+ * - the number and a mark: "14.", "EL 14:", "14)", "14 — Worship Alcove";
+ * - "Room", "Area" or "Location" and the number, with a mark or at the end of
+ *   a heading line: "Room 14.", "ROOM 14:", "Area 14" on its own line.
+ * A bare number ending a line isn't matched (that is usually a page number),
+ * and neither is a mention inside a sentence ("found in room 14. Then…",
+ * "Room 14 is to the north"). Written so the same pattern works in JavaScript
+ * and in Postgres regular expressions, both used case-insensitively.
  */
 export function roomKeyPattern(roomKey: string, abbreviation: string | null): string {
   const key = escapeRegex(normalizeRoomKey(roomKey));
-  const prefix = abbreviation ? `(${escapeRegex(abbreviation)}\\s*)?` : '';
-  return `(^|\\n|[.!?"”)]\\s)\\s*${prefix}${key}[.:)]\\s`;
+  const level = abbreviation ? `(${escapeRegex(abbreviation)}\\s*)?` : '';
+  const withWord = `${KEY_WORD}\\s*${key}(\\s*${KEY_MARK}\\s|\\s*\\n)`;
+  const bare = `${key}\\s*${KEY_MARK}\\s`;
+  return `(^|\\n|[.!?"”)]\\s)\\s*${level}(${withWord}|${bare})`;
 }
+
+/** The start of the next keyed entry after a room's: another number in any of the forms above. */
+const NEXT_ENTRY = new RegExp(
+  `(?:\\n|[.!?"”)]\\s)\\s*(?:[A-Z]{1,6}\\s*)?` +
+    `(?:(?:[Rr]oom|ROOM|[Aa]rea|AREA|[Ll]ocation|LOCATION)\\s*\\d+[A-Za-z]?(?:\\s*${KEY_MARK}\\s|\\s*\\n)` +
+    `|\\d+[A-Za-z]?\\s*${KEY_MARK}\\s)`
+);
 
 /**
  * The room's entry from a passage: from its number to the start of the next
@@ -55,9 +73,7 @@ export function extractKeyedEntry(content: string, roomKey: string, abbreviation
   if (!start) return null;
   const from = start.index + start[1].length;
   const rest = content.slice(from);
-  // The next entry: another number (or number and letter) starting a line or
-  // following the end of a sentence.
-  const next = /(?:\n|[.!?"”)]\s)\s*(?:[A-Z]{1,6}\s*)?\d+[A-Za-z]?[.:)]\s/.exec(rest.slice(1));
+  const next = NEXT_ENTRY.exec(rest.slice(1));
   const entry = (next ? rest.slice(0, next.index + 2) : rest).trim();
   return entry.length > MAX_ENTRY_CHARS ? `${entry.slice(0, MAX_ENTRY_CHARS)}…` : entry;
 }
