@@ -358,17 +358,26 @@ export const ROOM_KEY_HEADING =
   "The module's own entry for this room (canon: describe what the party can see from it, and reveal hidden " +
   'things, secrets and treasure only as play uncovers them):';
 
+export const NEIGHBOR_ENTRY_NOTE =
+  "Module entry (the module's own text, so a move here can be described without looking it up; canon, " +
+  'with hidden things revealed only as play uncovers them):';
+
+/** Most connected rooms whose module entries come with the position, and how much of each. */
+export const MAX_NEIGHBOR_ENTRIES = 6;
+const NEIGHBOR_ENTRY_CHARS = 1_500;
+
 /**
  * The party's current room (or the room they are beside, in an unnumbered
  * entrance or corridor), the module's own entry for it when found, and the
- * rooms it connects to, for the prompt.
+ * rooms it connects to with their own entries' openings, for the prompt.
  */
 export function formatPosition(
   room: MapRoomRecord,
   neighbors: MapRoomRecord[],
   beside = false,
   spot?: string,
-  keyText?: string | null
+  keyText?: string | null,
+  neighborEntries: Map<string, string> = new Map()
 ): string {
   const where = beside
     ? `The party is in an unnumbered spot (an entrance, corridor or junction) beside Room ${room.roomKey} on ` +
@@ -379,7 +388,13 @@ export function formatPosition(
   if (keyText) lines.push('', ROOM_KEY_HEADING, '', keyText);
   lines.push('', SCAN_NOTES_HEADING, '', room.content);
   if (neighbors.length > 0) {
-    lines.push('', 'Connected rooms on the same map:', '', neighbors.map((n) => n.content).join('\n\n'));
+    const described = neighbors.map((n) => {
+      const entry = neighborEntries.get(normalizeRoomKey(n.roomKey));
+      if (!entry) return n.content;
+      const opening = entry.length > NEIGHBOR_ENTRY_CHARS ? `${entry.slice(0, NEIGHBOR_ENTRY_CHARS)}…` : entry;
+      return `${n.content}\n\n${NEIGHBOR_ENTRY_NOTE}\n${opening}`;
+    });
+    lines.push('', 'Connected rooms on the same map:', '', described.join('\n\n'));
   }
   return lines.join('\n');
 }
@@ -537,15 +552,28 @@ export async function fetchMapContext(campaignId: string, userId: string, includ
               if (entry && position) void saveRoomEntry(campaignId, position, entry);
               return entry;
             });
-    const [view, keyText] = found
-      ? await Promise.all([roomMapView(userId, campaignId, found.room, includeLegend), keyLookup])
-      : [null, null];
+    // The connected rooms' own entries too (looked up in parallel and cached),
+    // so the Game Master can describe a move into one without a lookup first.
+    const neighborLookup = found
+      ? Promise.all(
+          found.neighbors.slice(0, MAX_NEIGHBOR_ENTRIES).map(async (n) => {
+            const entry = await findRoomKeyText(campaignId, n, levelLabelsOf(maps));
+            return [normalizeRoomKey(n.roomKey), entry] as const;
+          })
+        )
+      : Promise.resolve([]);
+    const [view, keyText, neighborPairs] = found
+      ? await Promise.all([roomMapView(userId, campaignId, found.room, includeLegend), keyLookup, neighborLookup])
+      : [null, null, []];
+    const neighborEntries = new Map(
+      neighborPairs.filter((pair): pair is readonly [string, string] => typeof pair[1] === 'string')
+    );
 
     return {
       maps,
       knownMaps: formatKnownMaps(maps),
       currentPosition: found
-        ? formatPosition(found.room, found.neighbors, position?.beside === true, position?.spot, keyText)
+        ? formatPosition(found.room, found.neighbors, position?.beside === true, position?.spot, keyText, neighborEntries)
         : '',
       currentView:
         found && view ? { mapLabel: found.room.mapLabel, roomKey: found.room.roomKey, view } : null,

@@ -7,7 +7,21 @@ vi.hoisted(() => {
 });
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }));
 
-import { MAX_TOOL_ROUNDS, buildGameMasterMessages, toolChoiceAfterRounds } from './game-master';
+import { MAX_TOOL_ROUNDS, buildGameMasterMessages, replyEndsWithRecording, toolChoiceAfterRounds } from './game-master';
+
+describe('replyEndsWithRecording', () => {
+  it('ends a reply that is written and only records a move, an NPC or an HP change', () => {
+    expect(replyEndsWithRecording(800, ['updateLocation'])).toBe(true);
+    expect(replyEndsWithRecording(800, ['updateLocation', 'flagNpc', 'flagHpChange'])).toBe(true);
+  });
+
+  it('continues when the reply is only a preamble, or a tool returns something to use', () => {
+    expect(replyEndsWithRecording(30, ['updateLocation'])).toBe(false);
+    expect(replyEndsWithRecording(800, ['updateLocation', 'viewMap'])).toBe(false);
+    expect(replyEndsWithRecording(800, ['buildEncounter'])).toBe(false);
+    expect(replyEndsWithRecording(800, [])).toBe(false);
+  });
+});
 
 describe('toolChoiceAfterRounds', () => {
   it('allows tools until the rounds are used up, then requires an answer', () => {

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }));
 
-import { ROOM_KEY_HEADING, SCAN_NOTES_HEADING, formatKnownMaps, formatPosition, matchMapLabel, normalizeRoomKey } from './map-rooms';
+import { NEIGHBOR_ENTRY_NOTE, ROOM_KEY_HEADING, SCAN_NOTES_HEADING, formatKnownMaps, formatPosition, matchMapLabel, normalizeRoomKey } from './map-rooms';
 
 const LABELS = ['Upper Level (UL)', 'Guard Tower Level (TL)', 'Entrance Level (EL)'];
 
@@ -68,5 +68,22 @@ describe('prompt formatting', () => {
     expect(formatPosition(room, [], true, 'corridor south of Room 19')).toContain(
       'not inside the room: corridor south of Room 19.'
     );
+  });
+
+  it("gives each connected room's module entry, so a move can be described without a lookup", () => {
+    const room = {
+      mapLabel: 'Entrance Level (EL)',
+      roomKey: '11',
+      fileName: 'f.pdf',
+      pageNumber: 35,
+      content: '## Entrance Level (EL) — Room 11',
+      connectsTo: ['12'],
+      position: null,
+      sourceLabel: 'Entrance Level (EL)',
+      legendBox: null,
+    };
+    const neighbor = { ...room, roomKey: '12', content: '## Entrance Level (EL) — Room 12' };
+    const text = formatPosition(room, [neighbor], false, undefined, null, new Map([['12', '12. A mosaic room.']]));
+    expect(text).toContain(`## Entrance Level (EL) — Room 12\n\n${NEIGHBOR_ENTRY_NOTE}\n12. A mosaic room.`);
   });
 });

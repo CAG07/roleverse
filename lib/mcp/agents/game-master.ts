@@ -70,6 +70,23 @@ export const MAX_TOOL_ROUNDS = 6;
 export function toolChoiceAfterRounds(rounds: number): { tool_choice: { type: 'none' } } | Record<string, never> {
   return rounds >= MAX_TOOL_ROUNDS ? { tool_choice: { type: 'none' } } : {};
 }
+
+/** Tools that only record something (a move, an NPC to suggest, an HP change): their results add nothing to the reply. */
+const RECORDING_TOOLS = new Set(['updateLocation', 'flagNpc', 'flagHpChange']);
+/** Text a model call must already have written for its closing tool calls to end the reply. */
+const MIN_REPLY_BEFORE_RECORDING = 200;
+
+/**
+ * Whether a model call that ended asking for tools has already given its
+ * reply: it wrote a real reply and asked only to record things (a move
+ * recorded at the end, an NPC, an HP change). Then the tools run and no
+ * second model call is made, which saves several seconds on a move.
+ */
+export function replyEndsWithRecording(textWritten: number, toolNames: string[]): boolean {
+  return (
+    textWritten >= MIN_REPLY_BEFORE_RECORDING && toolNames.length > 0 && toolNames.every((n) => RECORDING_TOOLS.has(n))
+  );
+}
 /** Map view captions: the map's own compass wins over the north-up default. */
 const NORTH_RULE = 'North is the top unless the map prints a compass pointing elsewhere.';
 const MAX_FACTS_IN_PROMPT = 5;
@@ -115,7 +132,11 @@ const UPDATE_LOCATION_TOOL: Anthropic.Messages.Tool = {
     'for a return visit to an already-established area). Never call it when the party stays ' +
     'where they are: rolls, searches, opening or failing to open a door, fighting or talking in ' +
     'place are not moves; the current position and its map picture are already in front of you. ' +
-    'Each call delays the reply by several seconds. Compose a short label for where the ' +
+    'When the party moves into one of the connected rooms listed with their position, that ' +
+    "room's module entry is already there: write your whole reply first, then call this at the very " +
+    'end, after the text, to record the move (nothing more is needed after it). Call it before ' +
+    'writing only for a room or area that is not listed (another level, a distant room), since ' +
+    'that delays the reply by several seconds. Compose a short label for where the ' +
     'party now is in your own words (e.g. "entrance courtyard", "room 12", "the old watchtower") ' +
     "rather than reusing the player's exact wording. If the campaign has an uploaded module, " +
     'this does a fresh, targeted search of it for that specific area, including any confirmed ' +
@@ -600,7 +621,9 @@ function buildGameMasterSystem(
     '- When the party moves to a genuinely new area, call the updateLocation tool once with a',
     '  short label for where they now are, composed in your own words. Do not call it when they',
     '  act where they already are (a roll, a search, trying a door that stays shut): their',
-    '  position and its map picture are already in this turn. When they enter a',
+    '  position and its map picture are already in this turn. When they step into a connected',
+    "  room listed with their position, that room's module entry is already there: describe it",
+    '  first and call updateLocation at the very end of your reply, after the text. When they enter a',
     '  numbered or lettered room on one of the Known Maps below, also pass room_key exactly as',
     '  listed there (and map_label with level_change only when stairs or similar took them to a',
     '  different level), so the room is looked up exactly and saved as their position. In an',
@@ -1380,6 +1403,7 @@ export async function* streamGameMasterAgent(
     // Each model call can start with a label copied from the history; a
     // reply continuing after a tool call is stripped too, not just the first.
     const labels = createLabelStripper();
+    let roundText = 0;
     for await (const event of stream) {
       if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
         firstText ??= Date.now();
@@ -1387,6 +1411,7 @@ export async function* streamGameMasterAgent(
         if (text) {
           yield text;
           fullContent += text;
+          roundText += text.length;
         }
       }
     }
@@ -1394,6 +1419,7 @@ export async function* streamGameMasterAgent(
     if (heldBack) {
       yield heldBack;
       fullContent += heldBack;
+      roundText += heldBack.length;
     }
 
     const finalMsg = await stream.finalMessage();
@@ -1425,6 +1451,13 @@ export async function* streamGameMasterAgent(
     }
 
     roundTimes.push(`running tools ${Date.now() - toolsStarted}ms`);
+
+    // The reply is already written and the tools only recorded things (a move
+    // at the end of the reply, say): no second model call.
+    if (replyEndsWithRecording(roundText, toolUseBlocks.map((b) => b.name))) {
+      roundTimes.push('reply complete before the tools; no follow-up call');
+      break;
+    }
 
     messages.push({ role: 'assistant', content: finalMsg.content });
     messages.push({ role: 'user', content: toolResultBlocks });
@@ -1495,6 +1528,12 @@ export async function runGameMasterAgent(
         )
       );
     }
+
+    // The reply is already written and the tools only recorded things: done.
+    const written = response.content
+      .filter((b): b is Anthropic.Messages.TextBlock => b.type === 'text')
+      .reduce((sum, b) => sum + b.text.length, 0);
+    if (replyEndsWithRecording(written, toolUseBlocks.map((b) => b.name))) break;
 
     messages.push({ role: 'assistant', content: response.content });
     messages.push({ role: 'user', content: toolResultBlocks });
