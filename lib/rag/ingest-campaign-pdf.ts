@@ -101,7 +101,7 @@ export async function ingestCampaignPdf(
   // over a chunk boundary (a room's keyed entry, for example) can be read on.
   const pageChunks: { content: string; pageNumber?: number; chunkIndex: number }[] = pageTexts.flatMap(
     (pageText, i) =>
-      chunkText(pageText).map((content, chunkIndex) => ({
+      chunkText(pageText, { overlapLongParagraphs: true }).map((content, chunkIndex) => ({
         content,
         chunkIndex,
         ...(isPdf ? { pageNumber: i + 1 } : {}),

@@ -107,6 +107,20 @@ function describeScan(scan: MapScan): string {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Indexes a file's text again (maps are kept). True when it was re-indexed. */
+async function reindexText(campaignId: string, fileName: string): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/campaigns/${campaignId}/modules/ingest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileName }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 async function fetchMapScans(campaignId: string): Promise<MapScan[]> {
   const res = await fetch(`/api/campaigns/${campaignId}/modules/maps`);
   if (!res.ok) throw new Error('Failed to load map reading progress.');
@@ -270,7 +284,7 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
         // table/RPC would be the real fix if this proves slow with large modules.
         supabase
           .from('campaign_embeddings')
-          .select('title:metadata->>title')
+          .select('title:metadata->>title, chunkIndex:metadata->>chunkIndex, category:metadata->>category')
           .eq('campaign_id', campaignId)
           .eq('source_type', 'user_pdf'),
         getUsedBytes(supabase, BUCKET, path),
@@ -278,10 +292,17 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
       if (cancelled) return;
       setUsedBytes(used);
 
-      const indexedNames = new Set(
-        (indexedRows ?? [])
-          .map((r) => (r as { title: string | null }).title)
-          .filter((title): title is string => !!title)
+      type IndexedRow = { title: string | null; chunkIndex: string | null; category: string | null };
+      const rows = (indexedRows ?? []) as IndexedRow[];
+      const indexedNames = new Set(rows.map((r) => r.title).filter((title): title is string => !!title));
+      // Text indexed before each chunk recorded its place on the page
+      // (chunkIndex): read once more, so a room's entry can be read on across
+      // chunks in the right order. Text only; maps aren't read again.
+      const ordered = new Set(rows.filter((r) => r.chunkIndex !== null).map((r) => r.title));
+      const needsReindex = new Set(
+        rows
+          .filter((r) => r.title && r.category !== 'map_layout' && !ordered.has(r.title))
+          .map((r) => r.title as string)
       );
 
       if (listError) {
@@ -306,6 +327,16 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
         }));
       setFiles(loaded);
       setLoading(false);
+
+      for (const f of loaded) {
+        if (cancelled) return;
+        if (!needsReindex.has(f.name)) continue;
+        setFiles((prev) => prev.map((p) => (p.name === f.name ? { ...p, indexStatus: 'indexing' } : p)));
+        const ok = await reindexText(campaignId, f.name);
+        // A refusal (the daily indexing limit, say) leaves the old text in place for another day.
+        setFiles((prev) => prev.map((p) => (p.name === f.name ? { ...p, indexStatus: 'indexed' } : p)));
+        if (!ok) break;
+      }
 
       // Map reading with no clicks, once per file: show each file's saved
       // result, continue any scan that was interrupted, and read a file that

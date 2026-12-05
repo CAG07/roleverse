@@ -8,6 +8,13 @@ export interface ChunkOptions {
   maxChars?: number;
   /** Overlap characters between consecutive chunks (default: 200) */
   overlapChars?: number;
+  /**
+   * Also overlap chunks split inside one long paragraph (at sentences). Off by
+   * default, where only chunks split between paragraphs overlap. Campaign
+   * module uploads turn it on: a PDF page often comes out as one long
+   * paragraph, and a room's entry is read on across chunks (room-key.ts).
+   */
+  overlapLongParagraphs?: boolean;
 }
 
 const DEFAULT_MAX_CHARS = 1200;
@@ -27,6 +34,7 @@ const DEFAULT_OVERLAP_CHARS = 200;
 export function chunkText(text: string, options: ChunkOptions = {}): string[] {
   const maxChars = options.maxChars ?? DEFAULT_MAX_CHARS;
   const overlapChars = options.overlapChars ?? DEFAULT_OVERLAP_CHARS;
+  const overlapLongParagraphs = options.overlapLongParagraphs ?? false;
 
   // Normalise whitespace: collapse runs of 3+ blank lines to double newline
   const normalised = text.replace(/\n{3,}/g, '\n\n').trim();
@@ -75,10 +83,13 @@ export function chunkText(text: string, options: ChunkOptions = {}): string[] {
             }
             current = slices[slices.length - 1];
           } else {
-            // Keep the overlap here too, like the paragraph path: the next chunk
-            // starts with the end of this one, so a fact split across the
-            // boundary stays whole and the chunks can be put back in order.
-            current = overlap && overlap.length + 1 + sentence.length <= maxChars ? `${overlap} ${sentence}` : sentence;
+            // With overlapLongParagraphs, keep the overlap here too, like the
+            // paragraph path: the next chunk starts with the end of this one,
+            // so a fact split across the boundary stays whole.
+            current =
+              overlapLongParagraphs && overlap && overlap.length + 1 + sentence.length <= maxChars
+                ? `${overlap} ${sentence}`
+                : sentence;
           }
         }
       }

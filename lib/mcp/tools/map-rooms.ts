@@ -317,6 +317,24 @@ export async function saveMapPosition(
   if (error) console.warn('[map-rooms] Failed to save the party position:', error.message);
 }
 
+/**
+ * Adds a looked-up room entry to the saved position, unless the party has
+ * moved since it was read (the saved time no longer matches). Best effort.
+ */
+async function saveRoomEntry(campaignId: string, position: MapPosition, entry: string): Promise<void> {
+  try {
+    const supabase = await createClient();
+    const { error } = await supabase
+      .from('campaigns')
+      .update({ current_map_position: { ...position, entry, entryVersion: ROOM_KEY_VERSION } })
+      .eq('id', campaignId)
+      .eq('current_map_position->>updatedAt', position.updatedAt);
+    if (error) console.warn('[map-rooms] Failed to save the room entry:', error.message);
+  } catch (err) {
+    console.warn('[map-rooms] Failed to save the room entry:', err);
+  }
+}
+
 /** The party left the mapped area: forget the saved room. */
 export async function clearMapPosition(campaignId: string): Promise<void> {
   const supabase = await createClient();
@@ -508,12 +526,17 @@ export async function fetchMapContext(campaignId: string, userId: string, includ
       position && savedMap ? await findMapRoom(campaignId, savedMap.mapLabel, position.roomKey, [savedMap]) : null;
     // The room's own module entry: saved with the position on a move, looked
     // up otherwise. Not given when the party is only beside the room.
+    const savedEntry = position?.entry && position.entryVersion === ROOM_KEY_VERSION ? position.entry : null;
     const keyLookup =
       !found || position?.beside
         ? Promise.resolve(null)
-        : position?.entry && position.entryVersion === ROOM_KEY_VERSION
-          ? Promise.resolve(position.entry)
-          : findRoomKeyText(campaignId, found.room, levelLabelsOf(maps));
+        : savedEntry
+          ? Promise.resolve(savedEntry)
+          : findRoomKeyText(campaignId, found.room, levelLabelsOf(maps)).then((entry) => {
+              // Saved with the position, so later turns don't look it up again.
+              if (entry && position) void saveRoomEntry(campaignId, position, entry);
+              return entry;
+            });
     const [view, keyText] = found
       ? await Promise.all([roomMapView(userId, campaignId, found.room, includeLegend), keyLookup])
       : [null, null];

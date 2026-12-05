@@ -4,18 +4,25 @@
 // alcove…"). Module text is otherwise found by meaning, from the player's
 // message, so "I search the room" rarely brings up the room's own entry, and
 // a search for "Room 14" doesn't match a key printed as just "14.". This looks
-// the entry up by its printed number instead, so the Game Master has it while
+// the entry up by its printed key instead, so the Game Master has it while
 // the party is in the room.
 //
-// Numbered tables and lists ("2. Ghouls (2d4)") also start with a number, so
-// passages are compared by what they hold: short rows are passed over when a
-// real description exists. Room numbers repeat between levels, so when
-// several descriptions remain, the one closest in meaning to the room's map
-// reading (its level, shape and features) is used.
+// Finding the right passage:
+// - Keys in the common printed forms: "14.", "Room 14:", "AREA 14 —", "EL 14",
+//   "A1 Entrance Hall", or "Room 14" on a heading line (roomKeyPattern).
+// - Numbered tables and lists ("2. Ghouls (2d4)") also start with a number:
+//   real descriptions win over short rows, and the map's own module first.
+// - Room numbers repeat between levels: a passage counts for a level when the
+//   last level heading before it, on the page or earlier, is that level's
+//   ("ENTRANCE LEVEL", or "Entrance Level" on a line of its own).
+// - What's still tied is settled by meaning, against the room's map reading.
+//
+// Reading all of it: an entry often starts near the end of a stored chunk.
+// It is read on through the page's following chunks, and onto the next page,
+// until the next room's key or the next level's heading.
 //
 // An entry doesn't change during play: it is kept with the party's saved
-// position when they move (update-location.ts) and in a small in-memory
-// cache, so most turns don't look it up again.
+// position and in a small in-memory cache, so most turns don't look it up.
 
 import { embedText } from '@/lib/rag/embed';
 import { normalizeRoomKey } from '@/lib/rag/map-links';
@@ -24,13 +31,25 @@ import type { MapRoomRecord } from './map-rooms';
 
 /** Longest entry passed on: most are a paragraph or two, but a trapped or magical room runs long (Silver Princess Entrance Level Room 12 is about 3,000 characters). */
 const MAX_ENTRY_CHARS = 4_000;
-/** Most passages that start with the number, from which the entry is chosen. */
+/** Most passages that start with the key, from which the entry is chosen. */
 const MAX_CANDIDATES = 50;
 /** Shorter than this, a numbered passage is likely a table row or list item, not a room description. */
 const MIN_DESCRIPTION_CHARS = 80;
 /** How long a looked-up entry is reused in this server process. */
 const CACHE_MS = 15 * 60 * 1000;
 const CACHE_MAX = 500;
+/** Characters each stored chunk repeats from the end of the one before it (chunk.ts). */
+const CHUNK_OVERLAP = 200;
+/** Most chunks followed on one page when an entry runs on. */
+const MAX_STITCHED_CHUNKS = 8;
+/** Most heading-bearing chunks read to place passages in level sections. */
+const MAX_HEADING_ROWS = 1_000;
+
+/**
+ * Bumped when the lookup changes, so entries saved with the party's position
+ * by an older version are looked up again rather than reused.
+ */
+export const ROOM_KEY_VERSION = 3;
 
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -51,67 +70,290 @@ const KEY_MARK = '[.:)–—-]';
 /** Words some modules put before the number: "Room 14.", "AREA 14:". */
 const KEY_WORD = '(room|area|location)';
 
+/** Keys of letters and numbers ("A1", "C12", "B3a"), which newer modules print without punctuation. */
+function isLetterNumberKey(key: string): boolean {
+  return /^[a-z]{1,3}\d+[a-z]?$/i.test(key);
+}
+
 /**
  * The start of a room's keyed entry, at the start of the text, a line, or
  * right after the end of a sentence (PDF text extraction can run lines
  * together), optionally after the level's abbreviation:
- * - the number and a mark: "14.", "EL 14:", "14)", "14 — Worship Alcove";
- * - "Room", "Area" or "Location" and the number, with a mark or at the end of
- *   a heading line: "Room 14.", "ROOM 14:", "Area 14" on its own line.
+ * - the key and a mark: "14.", "EL 14:", "14)", "14 — Worship Alcove";
+ * - "Room", "Area" or "Location" and the key, with a mark or at the end of a
+ *   heading line: "Room 14.", "ROOM 14:", "Area 14" on its own line;
+ * - a letter-and-number key followed by its title: "A1 Entrance Hall".
  * A bare number ending a line isn't matched (that is usually a page number),
  * and neither is a mention inside a sentence ("found in room 14. Then…",
  * "Room 14 is to the north"). Written so the same pattern works in JavaScript
  * and in Postgres regular expressions, both used case-insensitively.
  */
 export function roomKeyPattern(roomKey: string, abbreviation: string | null): string {
-  const key = escapeRegex(normalizeRoomKey(roomKey));
+  const normalized = normalizeRoomKey(roomKey);
+  const key = escapeRegex(normalized);
   const level = abbreviation ? `(${escapeRegex(abbreviation)}\\s*)?` : '';
-  const withWord = `${KEY_WORD}\\s*${key}(\\s*${KEY_MARK}\\s|\\s*\\n)`;
-  const bare = `${key}\\s*${KEY_MARK}\\s`;
-  return `(^|\\n|[.!?"”)]\\s)\\s*${level}(${withWord}|${bare})`;
+  const forms = [`${KEY_WORD}\\s*${key}(\\s*${KEY_MARK}\\s|\\s*\\n)`, `${key}\\s*${KEY_MARK}\\s`];
+  if (isLetterNumberKey(normalized)) forms.push(`${key}\\s+[a-z]`);
+  return `(^|\\n|[.!?"”)]\\s)\\s*${level}(${forms.join('|')})`;
 }
 
-/** A later keyed entry in any of the forms above, with its number captured. */
-const NEXT_ENTRY_SOURCE =
-  `(?:\\n|[.!?"”)]\\s)\\s*(?:[A-Z]{1,6}\\s*)?` +
-  `(?:(?:[Rr]oom|ROOM|[Aa]rea|AREA|[Ll]ocation|LOCATION)\\s*(\\d+)[A-Za-z]?(?:\\s*${KEY_MARK}\\s|\\s*\\n)` +
-  `|(\\d+)[A-Za-z]?\\s*${KEY_MARK}\\s)`;
+/** A key's number, or numbers for a compound key ("1-2" in DCC modules, "3.4"), as compared in order. */
+type KeyNumber = number[];
+
+/** The number(s) of a key: "14" → [14], "1-2" → [1, 2], "12A" → [12]; null for a key with no leading number. */
+export function keyNumberOf(key: string): KeyNumber | null {
+  const match = /^\d+(?:[-.]\d+)*/.exec(key);
+  return match ? match[0].split(/[-.]/).map(Number) : null;
+}
+
+/** Negative, zero or positive as key number a comes before, with, or after b ("1-2" after "1-1", "2" after "1-9"). */
+function compareKeyNumbers(a: KeyNumber, b: KeyNumber): number {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const d = (a[i] ?? -1) - (b[i] ?? -1);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+/** Digits of a key: "14", or a compound "1-2" (DCC) / "3.4". */
+const KEY_DIGITS = '(\\d+(?:-\\d+)*)';
 
 /**
- * The room's entry from a passage: from its number to the start of the next
- * room's entry (or the end of the passage). For a numbered room, only a higher
- * number ends it, so a numbered list inside the entry ("1. Potion of healing")
- * stays in. Null when the passage doesn't hold the entry.
+ * Any keyed entry in the forms above, with its number and letter captured
+ * (number in groups 1, 3, 5; letter in 2, 4, 6). `boundary` is what may come
+ * before it.
  */
-export function extractKeyedEntry(content: string, roomKey: string, abbreviation: string | null): string | null {
+function entryPattern(boundary: string): RegExp {
+  return new RegExp(
+    `(?:${boundary})\\s*(?:[A-Z]{1,6}\\s*)?` +
+      `(?:(?:[Rr]oom|ROOM|[Aa]rea|AREA|[Ll]ocation|LOCATION)\\s*${KEY_DIGITS}([A-Za-z]?)(?:\\s*${KEY_MARK}\\s|\\s*\\n)` +
+      `|${KEY_DIGITS}([A-Za-z]?)\\s*${KEY_MARK}\\s` +
+      `|[A-Z]{1,3}${KEY_DIGITS}([a-z]?)\\s+[A-Z])`,
+    'g'
+  );
+}
+
+function matchedKeyNumber(m: RegExpExecArray): KeyNumber {
+  return keyNumberOf(m[1] ?? m[3] ?? m[5]) ?? [];
+}
+
+function matchedKeyLetter(m: RegExpExecArray): string {
+  return (m[2] ?? m[4] ?? m[6] ?? '').toLowerCase();
+}
+
+/** The key numbers in a passage, in order. */
+function keyNumbers(text: string): KeyNumber[] {
+  const numbers: KeyNumber[] = [];
+  const re = entryPattern('^|\\n|[.!?"”)]\\s');
+  for (let m = re.exec(text); m; m = re.exec(text)) numbers.push(matchedKeyNumber(m));
+  return numbers;
+}
+
+/**
+ * The section heading a module prints for a level, from its map label:
+ * "Entrance Level (EL)" → "ENTRANCE LEVEL". Null when too short to be a
+ * reliable heading.
+ */
+export function levelHeading(mapLabel: string): string | null {
+  const heading = mapLabel
+    .replace(/\(.*?\)/g, ' ')
+    .replace(/[^A-Za-z0-9 ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  return heading.length >= 6 ? heading : null;
+}
+
+/**
+ * Where a level's heading is printed in a passage: its name in capitals as
+ * whole words ("ENTRANCE LEVEL", not part of "LEVEL 10"), or its name in any
+ * capitalisation on a line of its own. Punctuation between words is allowed
+ * ("LORD'S TOWER" for the heading "LORD S TOWER").
+ */
+export function headingOffsets(content: string, heading: string): number[] {
+  const words = heading.split(' ').map(escapeRegex).join('[^A-Za-z0-9\\n]{1,3}');
+  const offsets = new Set<number>();
+  const capitals = new RegExp(`(?<![A-Za-z0-9])${words}(?![A-Za-z0-9])`, 'g');
+  for (let m = capitals.exec(content); m; m = capitals.exec(content)) offsets.add(m.index);
+  const ownLine = new RegExp(`(?:^|\\n)[ \\t]*(${words})[ \\t]*:?[ \\t]*(?=\\n|$)`, 'gi');
+  for (let m = ownLine.exec(content); m; m = ownLine.exec(content)) offsets.add(m.index + m[0].indexOf(m[1]));
+  return [...offsets].sort((a, b) => a - b);
+}
+
+/** A place in a module: page, chunk order on the page (when stored), chunk, and offset in the chunk. */
+export interface TextPlace {
+  file: string;
+  page: number;
+  order: number | null;
+  chunk: string;
+  offset: number;
+}
+
+/** Where a level heading is printed. */
+export interface HeadingMark extends TextPlace {
+  heading: string;
+}
+
+/** Whether a heading comes before a passage: true, false, or null when their order on a page isn't known. */
+function comesBefore(mark: TextPlace, place: TextPlace): boolean | null {
+  if (mark.page !== place.page) return mark.page < place.page;
+  if (mark.chunk === place.chunk) return mark.offset < place.offset;
+  if (mark.order !== null && place.order !== null) return mark.order < place.order;
+  return null;
+}
+
+/**
+ * The level section a passage sits in: the last level heading printed before
+ * it in the same module. 'unknown' when a heading on the same page can't be
+ * placed before or after it; null when no heading comes before it.
+ */
+export function sectionAt(place: TextPlace, marks: HeadingMark[]): string | 'unknown' | null {
+  let last: HeadingMark | null = null;
+  for (const mark of marks) {
+    if (mark.file !== place.file) continue;
+    const before = comesBefore(mark, place);
+    if (before === null) return 'unknown';
+    if (!before) continue;
+    if (
+      !last ||
+      mark.page > last.page ||
+      (mark.page === last.page && (comesBefore(last, mark) ?? mark.offset > last.offset))
+    ) {
+      last = mark;
+    }
+  }
+  return last ? last.heading : null;
+}
+
+/**
+ * The room's entry from a passage: from its key to the start of the next
+ * room's entry, the next level's heading, or the end of the passage.
+ * `complete` says whether it ended at one of those (rather than running off
+ * the end). For a numbered room, only a higher number ends it, so a numbered
+ * list inside the entry ("1. Potion of healing") stays in. Null when the
+ * passage doesn't hold the entry.
+ */
+export function readEntry(
+  content: string,
+  roomKey: string,
+  abbreviation: string | null,
+  stopHeadings: string[] = []
+): { entry: string; complete: boolean; keyOffset: number } | null {
   const start = new RegExp(roomKeyPattern(roomKey, abbreviation), 'i').exec(content);
   if (!start) return null;
-  const rest = content.slice(start.index + start[1].length);
-  const ownNumber = /^\d+/.exec(normalizeRoomKey(roomKey));
-  const next = new RegExp(NEXT_ENTRY_SOURCE, 'g');
-  next.lastIndex = 1;
+  const keyOffset = start.index + start[1].length;
+  const rest = content.slice(keyOffset);
+  const ownKey = normalizeRoomKey(roomKey);
+  const ownNumber = keyNumberOf(ownKey);
+  const ownLetter = /^\d+(?:[-.]\d+)*([a-z]?)$/.exec(ownKey)?.[1] ?? '';
   let end = rest.length;
+  const next = entryPattern('\\n|[.!?"”)]\\s');
+  next.lastIndex = 1;
   for (let m = next.exec(rest); m; m = next.exec(rest)) {
-    const number = Number(m[1] ?? m[2]);
-    if (!ownNumber || number > Number(ownNumber[0])) {
+    // The next room: a higher number, or the same number with another letter
+    // ("1A" after "1"). A lower number is a list inside this entry.
+    const order = ownNumber ? compareKeyNumbers(matchedKeyNumber(m), ownNumber) : 1;
+    if (order > 0 || (order === 0 && matchedKeyLetter(m) !== ownLetter)) {
       end = m.index + 1;
       break;
     }
   }
+  for (const heading of stopHeadings) {
+    const at = headingOffsets(rest, heading).find((o) => o > 0);
+    if (at !== undefined && at < end) end = at;
+  }
   const entry = rest.slice(0, end).trim();
-  return entry.length > MAX_ENTRY_CHARS ? `${entry.slice(0, MAX_ENTRY_CHARS)}…` : entry;
+  // Only the key, with nothing after it, isn't an entry.
+  if (!/[A-Za-z]{3}/.test(entry.slice(start[0].length - start[1].length))) return null;
+  return {
+    entry: entry.length > MAX_ENTRY_CHARS ? `${entry.slice(0, MAX_ENTRY_CHARS)}…` : entry,
+    complete: end < rest.length || entry.length > MAX_ENTRY_CHARS,
+    keyOffset,
+  };
+}
+
+/** The room's entry from a passage (see readEntry), or null. */
+export function extractKeyedEntry(content: string, roomKey: string, abbreviation: string | null): string | null {
+  return readEntry(content, roomKey, abbreviation)?.entry ?? null;
 }
 
 /**
- * Which of several passages' entries to use, before comparing meaning: real
- * descriptions over short table rows, and the map's own module over other
- * uploads. Returns the passages still in the running, in order.
+ * Which of several passages' entries to use: real descriptions over short
+ * table rows, and the map's own module over other uploads. Returns the
+ * passages still in the running, in order.
  */
 export function shortlistEntries<T extends { entry: string; sameFile: boolean }>(found: T[]): T[] {
   const described = found.filter((f) => f.entry.length >= MIN_DESCRIPTION_CHARS);
   const pool = described.length > 0 ? described : found;
   const sameFile = pool.filter((f) => f.sameFile);
   return sameFile.length > 0 ? sameFile : pool;
+}
+
+/** One stored chunk of a page: its text and, for files indexed since it was recorded, its place on the page. */
+export interface PageChunk {
+  content: string;
+  chunkIndex?: number;
+}
+
+/** How much of `next`'s start repeats the end of `previous` (0 when it doesn't). */
+function overlapLength(previous: string, next: string): number {
+  const tail = previous.slice(-CHUNK_OVERLAP).trimStart();
+  const start = next.trimStart();
+  return tail.length >= 40 && start.startsWith(tail) ? next.length - start.length + tail.length : 0;
+}
+
+/**
+ * The chunk that follows `current` on its page, or null when it can't be told
+ * for certain:
+ * - by its recorded place (chunkIndex), for files indexed since that is stored
+ *   (and only that way: the last chunk of a page has no next one);
+ * - else by the overlap each chunk repeats from the end of the one before;
+ * - else, for chunks stored without either, by room numbers: the chunk whose
+ *   first keyed room comes soonest after the last one in `current`, but only
+ *   when every other chunk on the page is keyed; a chunk without a key could
+ *   be the real continuation, and guessing past it would drop text.
+ */
+function nextChunk(current: PageChunk, candidates: PageChunk[]): { chunk: PageChunk; skip: number } | null {
+  if (current.chunkIndex !== undefined) {
+    const byIndex = candidates.find((c) => c.chunkIndex === current.chunkIndex! + 1);
+    return byIndex ? { chunk: byIndex, skip: overlapLength(current.content, byIndex.content) } : null;
+  }
+  const byOverlap = candidates.find((c) => overlapLength(current.content, c.content) > 0);
+  if (byOverlap) return { chunk: byOverlap, skip: overlapLength(current.content, byOverlap.content) };
+  const last = keyNumbers(current.content).at(-1);
+  if (last === undefined) return null;
+  let best: { chunk: PageChunk; first: KeyNumber } | null = null;
+  for (const c of candidates) {
+    const first = keyNumbers(c.content)[0];
+    if (first === undefined) return null;
+    if (compareKeyNumbers(first, last) > 0 && (!best || compareKeyNumbers(first, best.first) < 0)) {
+      best = { chunk: c, first };
+    }
+  }
+  return best ? { chunk: best.chunk, skip: 0 } : null;
+}
+
+/**
+ * A page's text from one chunk onward. A page is stored as several chunks, so
+ * an entry that starts near the end of one is read on into the next (see
+ * nextChunk), without repeating any overlap.
+ */
+export function stitchFrom(start: PageChunk, pageChunks: PageChunk[]): string {
+  let text = start.content;
+  let current = start;
+  const used = new Set<string>([start.content]);
+  for (let i = 0; i < MAX_STITCHED_CHUNKS; i++) {
+    const next = nextChunk(
+      current,
+      pageChunks.filter((c) => !used.has(c.content))
+    );
+    if (!next) break;
+    used.add(next.chunk.content);
+    const added = next.chunk.content.slice(next.skip);
+    text += next.skip > 0 ? added : `\n${added}`;
+    current = next.chunk;
+  }
+  return text;
 }
 
 function cosine(a: number[], b: number[]): number {
@@ -139,116 +381,6 @@ function parseEmbedding(value: unknown): number[] | null {
   return null;
 }
 
-/**
- * Bumped when the lookup changes, so entries saved with the party's position
- * by an older version are looked up again rather than reused.
- */
-export const ROOM_KEY_VERSION = 2;
-
-/**
- * The section heading a module prints for a level, from its map label:
- * "Entrance Level (EL)" → "ENTRANCE LEVEL". Null when too short to be a
- * reliable heading.
- */
-export function levelHeading(mapLabel: string): string | null {
-  const heading = mapLabel
-    .replace(/\(.*?\)/g, ' ')
-    .replace(/[^A-Za-z0-9 ]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toUpperCase();
-  return heading.length >= 6 ? heading : null;
-}
-
-/** Pages of one module that print level headings, and which headings each prints. */
-export type HeadingPages = { page: number; headings: string[] }[];
-
-/**
- * The level section a page sits in: the last page at or before it that prints
- * exactly one level heading. Null when there is none, or when that page prints
- * several (a contents page or an appendix table naming every level).
- */
-export function sectionOf(page: number, headingPages: HeadingPages): string | null {
-  const before = headingPages.filter((h) => h.page <= page).sort((a, b) => b.page - a.page)[0];
-  return before && before.headings.length === 1 ? before.headings[0] : null;
-}
-
-/** Characters each stored chunk repeats from the end of the one before it (chunk.ts). */
-const CHUNK_OVERLAP = 200;
-/** Most chunks followed when an entry runs on past the end of one. */
-const MAX_STITCHED_CHUNKS = 6;
-
-/** One stored chunk of a page: its text and, for files indexed since it was recorded, its place on the page. */
-export interface PageChunk {
-  content: string;
-  chunkIndex?: number;
-}
-
-/** The room numbers keyed in a passage, in order ("12. …", "Room 13:"). */
-function keyNumbers(text: string): number[] {
-  const numbers: number[] = [];
-  const re = new RegExp(`(?:^|${NEXT_ENTRY_SOURCE.slice(3)}`, 'g');
-  for (let m = re.exec(text); m; m = re.exec(text)) numbers.push(Number(m[1] ?? m[2]));
-  return numbers;
-}
-
-/**
- * The chunk that follows `current` on its page:
- * - by its recorded place (chunkIndex), for files indexed since that was stored;
- * - else by the overlap each chunk repeats from the end of the one before;
- * - else, for chunks stored without either, by room numbers: the chunk whose
- *   first keyed room comes soonest after the last one in `current`.
- */
-function nextChunk(current: PageChunk, candidates: PageChunk[]): { chunk: PageChunk; skip: number } | null {
-  if (current.chunkIndex !== undefined) {
-    const byIndex = candidates.find((c) => c.chunkIndex === current.chunkIndex! + 1);
-    if (byIndex) return { chunk: byIndex, skip: overlapLength(current.content, byIndex.content) };
-  }
-  const tail = current.content.slice(-CHUNK_OVERLAP).trimStart();
-  if (tail.length >= 40) {
-    const byOverlap = candidates.find((c) => c.content.trimStart().startsWith(tail));
-    if (byOverlap) return { chunk: byOverlap, skip: overlapLength(current.content, byOverlap.content) };
-  }
-  const last = keyNumbers(current.content).at(-1);
-  if (last === undefined) return null;
-  let best: { chunk: PageChunk; first: number } | null = null;
-  for (const c of candidates) {
-    const first = keyNumbers(c.content)[0];
-    if (first !== undefined && first > last && (!best || first < best.first)) best = { chunk: c, first };
-  }
-  return best ? { chunk: best.chunk, skip: 0 } : null;
-}
-
-/** How much of `next`'s start repeats the end of `previous` (0 when it doesn't). */
-function overlapLength(previous: string, next: string): number {
-  const tail = previous.slice(-CHUNK_OVERLAP).trimStart();
-  const start = next.trimStart();
-  return tail.length > 0 && start.startsWith(tail) ? next.length - start.length + tail.length : 0;
-}
-
-/**
- * A page's text from one chunk onward. A page is stored as several chunks, so
- * an entry that starts near the end of one is read on into the next (see
- * nextChunk), without repeating any overlap, and comes back whole.
- */
-export function stitchFrom(start: PageChunk, pageChunks: PageChunk[]): string {
-  let text = start.content;
-  let current = start;
-  const used = new Set<PageChunk>([start]);
-  for (let i = 0; i < MAX_STITCHED_CHUNKS; i++) {
-    const next = nextChunk(
-      current,
-      pageChunks.filter((c) => !used.has(c) && c.content !== current.content)
-    );
-    if (!next) break;
-    used.add(next.chunk);
-    const added = next.chunk.content.slice(next.skip);
-    text += next.skip > 0 ? added : `\n${added}`;
-    current = next.chunk;
-  }
-  return text;
-}
-
 const cache = new Map<string, { entry: string | null; at: number }>();
 
 function cacheKey(campaignId: string, room: MapRoomRecord): string {
@@ -272,49 +404,77 @@ export async function findRoomKeyText(
 
   const entry = await lookUpRoomKeyText(campaignId, room, levelLabels);
   if (entry === undefined) return null; // the lookup failed: try again next turn
+  cache.delete(key);
   if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value!);
   cache.set(key, { entry, at: Date.now() });
   return entry;
 }
 
+interface StoredRow {
+  id: string;
+  content: string;
+  metadata: Record<string, unknown>;
+}
+
 interface Candidate extends PageChunk {
   id: string;
-  title: string;
-  page: number;
+  place: TextPlace;
   entry: string;
   sameFile: boolean;
 }
+
+type Supabase = Awaited<ReturnType<typeof createClient>>;
 
 function chunkIndexOf(metadata: Record<string, unknown> | undefined): number | undefined {
   return typeof metadata?.chunkIndex === 'number' ? metadata.chunkIndex : undefined;
 }
 
-type Supabase = Awaited<ReturnType<typeof createClient>>;
+function placeOf(row: StoredRow, offset: number): TextPlace {
+  return {
+    file: String(row.metadata?.title ?? ''),
+    page: Number(row.metadata?.pageNumber),
+    order: chunkIndexOf(row.metadata) ?? null,
+    chunk: row.id,
+    offset,
+  };
+}
 
-/** Each module's pages that print one of the given level headings (matched in capitals, as printed). */
-async function loadHeadingPages(supabase: Supabase, campaignId: string, headings: string[]): Promise<Map<string, HeadingPages>> {
-  const byFile = new Map<string, HeadingPages>();
-  if (headings.length === 0) return byFile;
-  const { data } = await supabase
+/** Module text rows (not map readings) of this campaign's uploads. */
+function moduleRows(supabase: Supabase, campaignId: string, columns: string) {
+  return supabase
     .from('campaign_embeddings')
-    .select('content, metadata')
+    .select(columns)
     .eq('campaign_id', campaignId)
     .eq('source_type', 'user_pdf')
-    .neq('metadata->>category', 'map_layout')
-    .or(headings.map((h) => `content.like."*${h}*"`).join(','))
-    .limit(300);
-  for (const row of (data ?? []) as { content: string; metadata: Record<string, unknown> }[]) {
-    const title = String(row.metadata?.title ?? '');
-    const page = Number(row.metadata?.pageNumber);
-    if (!Number.isFinite(page)) continue;
-    const found = headings.filter((h) => row.content.includes(h));
-    const pages = byFile.get(title) ?? [];
-    const existing = pages.find((p) => p.page === page);
-    if (existing) existing.headings = [...new Set([...existing.headings, ...found])];
-    else pages.push({ page, headings: found });
-    byFile.set(title, pages);
+    .neq('metadata->>category', 'map_layout');
+}
+
+/**
+ * Where the given level headings are printed in the given modules. Empty when
+ * they can't be loaded, which leaves passages unranked by section rather than
+ * ranked on partial information.
+ */
+async function loadHeadingMarks(
+  supabase: Supabase,
+  campaignId: string,
+  files: string[],
+  headings: string[]
+): Promise<HeadingMark[]> {
+  if (headings.length === 0 || files.length === 0) return [];
+  // A broad first pass (each heading's words in order, any case), narrowed
+  // exactly below; headings hold only capitals, digits and spaces.
+  const { data, error } = await moduleRows(supabase, campaignId, 'id, content, metadata')
+    .in('metadata->>title', files)
+    .or(headings.map((h) => `content.ilike.*${h.split(' ').join('*')}*`).join(','))
+    .limit(MAX_HEADING_ROWS);
+  if (error || !data || data.length >= MAX_HEADING_ROWS) return [];
+  const marks: HeadingMark[] = [];
+  for (const row of data as unknown as StoredRow[]) {
+    for (const heading of headings) {
+      for (const offset of headingOffsets(row.content, heading)) marks.push({ ...placeOf(row, offset), heading });
+    }
   }
-  return byFile;
+  return marks.filter((m) => Number.isFinite(m.page));
 }
 
 /** The entry, null when the module has none, or undefined when the lookup failed. */
@@ -326,70 +486,100 @@ async function lookUpRoomKeyText(
   try {
     const abbreviation = levelAbbreviation(room.sourceLabel) ?? levelAbbreviation(room.mapLabel);
     const supabase = await createClient();
-    const { data, error } = await supabase
-      .from('campaign_embeddings')
-      .select('id, content, metadata')
-      .eq('campaign_id', campaignId)
-      .eq('source_type', 'user_pdf')
-      .neq('metadata->>category', 'map_layout')
+    const { data, error } = await moduleRows(supabase, campaignId, 'id, content, metadata')
       .filter('content', 'imatch', roomKeyPattern(room.roomKey, abbreviation))
       .limit(MAX_CANDIDATES);
     if (error) return undefined;
     if (!data || data.length === 0) return null;
 
-    let found: Candidate[] = (data as { id: string; content: string; metadata: Record<string, unknown> }[])
-      .map((c) => ({
-        id: c.id,
-        content: c.content,
-        chunkIndex: chunkIndexOf(c.metadata),
-        title: String(c.metadata?.title ?? ''),
-        page: Number(c.metadata?.pageNumber),
-        entry: extractKeyedEntry(c.content, room.roomKey, abbreviation) ?? '',
+    const ownHeadings = [
+      ...new Set([room.sourceLabel, room.mapLabel].map(levelHeading).filter((h): h is string => !!h)),
+    ];
+    const allHeadings = [
+      ...new Set([...ownHeadings, ...levelLabels.map(levelHeading).filter((h): h is string => !!h)]),
+    ];
+    const otherHeadings = allHeadings.filter((h) => !ownHeadings.includes(h));
+
+    const found: Candidate[] = [];
+    for (const row of data as unknown as StoredRow[]) {
+      const read = readEntry(row.content, room.roomKey, abbreviation, otherHeadings);
+      if (!read?.entry) continue;
+      found.push({
+        id: row.id,
+        content: row.content,
+        chunkIndex: chunkIndexOf(row.metadata),
+        place: placeOf(row, read.keyOffset),
+        entry: read.entry,
         // The module the map came from (an image map has no text of its own).
-        sameFile: c.metadata?.title === room.fileName,
-      }))
-      .filter((c) => !!c.entry);
+        sameFile: row.metadata?.title === room.fileName,
+      });
+    }
     if (found.length === 0) return null;
 
-    // The level's own section of the module first: modules print a heading
-    // ("ENTRANCE LEVEL") before each level's keyed rooms, and a room number
-    // repeats in every level's section and in appendix tables.
-    const ownHeading = levelHeading(room.sourceLabel) ?? levelHeading(room.mapLabel);
-    if (ownHeading && found.length > 1) {
-      const headings = [
-        ...new Set([room.sourceLabel, room.mapLabel, ...levelLabels].map(levelHeading).filter((h): h is string => !!h)),
-      ];
-      const headingPages = await loadHeadingPages(supabase, campaignId, headings);
+    // Real descriptions and the map's own module first, then the level's own
+    // section of the module (when the module prints this level's heading).
+    // In a module that prints this level's heading, only passages in its
+    // section count (or on a page where it can't be told): introductions,
+    // rumour tables and other levels' sections number things too, and no
+    // entry is better than the wrong one.
+    let shortlist = shortlistEntries(found);
+    if (ownHeadings.length > 0) {
+      const files = [...new Set(found.map((c) => c.place.file))];
+      const marks = await loadHeadingMarks(supabase, campaignId, files, allHeadings);
+      const printsOwn = new Set(marks.filter((m) => ownHeadings.includes(m.heading)).map((m) => m.file));
       const rank = (c: Candidate) => {
-        const section = Number.isFinite(c.page) ? sectionOf(c.page, headingPages.get(c.title) ?? []) : null;
-        return section === ownHeading ? 0 : section === null ? 1 : 2;
+        if (!printsOwn.has(c.place.file)) return 1;
+        const section = sectionAt(c.place, marks);
+        if (section === 'unknown') return 1;
+        return section !== null && ownHeadings.includes(section) ? 0 : 2;
       };
-      const best = Math.min(...found.map(rank));
-      found = found.filter((c) => rank(c) === best);
+      shortlist = shortlistEntries(found.filter((c) => rank(c) < 2));
+      const best = Math.min(...shortlist.map(rank));
+      shortlist = shortlist.filter((c) => rank(c) === best);
     }
 
-    const chosen = await chooseCandidate(supabase, room, shortlistEntries(found));
+    const chosen = await chooseCandidate(supabase, room, shortlist);
     if (!chosen) return null;
-
-    // The whole entry: it can start near the end of a stored chunk and run on
-    // into the next ones on the same page.
-    if (!Number.isFinite(chosen.page)) return chosen.entry;
-    const { data: pageRows } = await supabase
-      .from('campaign_embeddings')
-      .select('content, metadata')
-      .eq('campaign_id', campaignId)
-      .eq('source_type', 'user_pdf')
-      .neq('metadata->>category', 'map_layout')
-      .eq('metadata->>title', chosen.title)
-      .eq('metadata->>pageNumber', String(chosen.page));
-    const pageChunks: PageChunk[] = ((pageRows ?? []) as { content: string; metadata: Record<string, unknown> }[]).map(
-      (r) => ({ content: r.content, chunkIndex: chunkIndexOf(r.metadata) })
-    );
-    return extractKeyedEntry(stitchFrom(chosen, pageChunks), room.roomKey, abbreviation) ?? chosen.entry;
+    return await readWholeEntry(supabase, campaignId, room, chosen, abbreviation, otherHeadings);
   } catch (err) {
     console.warn('[room-key] Could not look up the room entry:', err);
     return undefined;
   }
+}
+
+/**
+ * The chosen passage's whole entry: read on through the rest of its page and,
+ * when the page's chunks are in a known order and the entry is still running
+ * at the bottom, onto the next page.
+ */
+async function readWholeEntry(
+  supabase: Supabase,
+  campaignId: string,
+  room: MapRoomRecord,
+  chosen: Candidate,
+  abbreviation: string | null,
+  stopHeadings: string[]
+): Promise<string> {
+  const { file, page } = chosen.place;
+  if (!Number.isFinite(page)) return chosen.entry;
+  const pageChunks = async (pageNumber: number): Promise<PageChunk[]> => {
+    const { data } = await moduleRows(supabase, campaignId, 'content, metadata')
+      .eq('metadata->>title', file)
+      .eq('metadata->>pageNumber', String(pageNumber));
+    return ((data ?? []) as unknown as StoredRow[]).map((r) => ({ content: r.content, chunkIndex: chunkIndexOf(r.metadata) }));
+  };
+
+  let text = stitchFrom(chosen, await pageChunks(page));
+  let read = readEntry(text, room.roomKey, abbreviation, stopHeadings);
+  if (read && !read.complete && chosen.chunkIndex !== undefined) {
+    const nextPage = await pageChunks(page + 1);
+    const top = nextPage.find((c) => c.chunkIndex === 0);
+    if (top) {
+      text += `\n${stitchFrom(top, nextPage)}`;
+      read = readEntry(text, room.roomKey, abbreviation, stopHeadings);
+    }
+  }
+  return read?.entry ?? chosen.entry;
 }
 
 /**
