@@ -130,11 +130,9 @@ export default function PartyStatus({
         </div>
       ) : (
         <>
-          <p className={styles.hint}>
-            {picked
-              ? 'Choose where to move them, or press Escape to cancel.'
-              : 'Marching order, front to back. Select a character for their sheet; drag to rearrange.'}
-          </p>
+          {picked && (
+            <p className={styles.hint}>Choose where to move them, or press Escape to cancel.</p>
+          )}
           <div className={styles.memberList}>
             {ranks.map((rank, r) => (
               <div key={r} className={styles.rankRow}>
