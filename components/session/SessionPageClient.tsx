@@ -12,6 +12,7 @@ import { assembleCharacterData } from '@/lib/character/assembleCharacterData';
 import { createClient } from '@/lib/supabase/client';
 import PartyStatus from '@/components/session/PartyStatus';
 import MapLocation from '@/components/session/MapLocation';
+import ExploredMap from '@/components/session/ExploredMap';
 import SessionNotes from '@/components/session/SessionNotes';
 import { HpUpdateContext } from '@/lib/characters/hp-update-context';
 import {
@@ -158,6 +159,9 @@ export default function SessionPageClient({
   // Game Master may have moved the party during the reply).
   const [replyCount, setReplyCount] = useState(0);
   const handleReplyComplete = useCallback(() => setReplyCount((n) => n + 1), []);
+  // Bumped when the player changes the location by hand, so the map redraws.
+  const [positionEdits, setPositionEdits] = useState(0);
+  const handlePositionChange = useCallback(() => setPositionEdits((n) => n + 1), []);
 
   // Marching order shown as the Party Status ranks. Saved straight to the
   // campaign row (RLS limits it to the owner); the Game Master reads it every turn.
@@ -394,7 +398,13 @@ export default function SessionPageClient({
           )}
 
           <div className={styles.panelDivider} />
-          <MapLocation campaignId={campaignId} refreshKey={replyCount} />
+          {/* The fog-of-war map: only with AI Assist on (the Game Master records the moves). */}
+          {aiAssistEnabled && <ExploredMap campaignId={campaignId} refreshKey={replyCount + positionEdits} />}
+          <MapLocation
+            campaignId={campaignId}
+            refreshKey={replyCount}
+            onPositionChange={handlePositionChange}
+          />
           <div className={styles.panelDivider} />
           <SessionNotes campaignId={campaignId} />
         </div>

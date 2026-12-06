@@ -11,32 +11,13 @@
 
 import { useEffect, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
-import {
-  playMapOfPosition,
-  resolvePlayMaps,
-  scannedMapFromMetadata,
-  sourceWithRoom,
-  uploadedAtOf,
-  type MapLinks,
-  type PlayMap,
-  type ScannedMap,
-} from '@/lib/rag/map-links';
+import { addExploredEntry, seenEntry } from '@/lib/maps/explored';
+import { loadPlayMaps, type SavedPosition } from './play-maps';
+import { playMapOfPosition, sourceWithRoom, type PlayMap } from '@/lib/rag/map-links';
 import styles from './MapLocation.module.css';
 
 type KnownMap = PlayMap;
 
-interface SavedPosition {
-  mapLabel: string;
-  /** The scanned map's own label, when it differs from mapLabel. */
-  sourceLabel?: string;
-  roomKey: string;
-  fileName: string;
-  pageNumber: number;
-  /** In an unnumbered spot (entrance, corridor, junction) beside the room, not inside it. */
-  beside?: boolean;
-  /** The Game Master's name for that spot, e.g. "corridor south of Room 14". */
-  spot?: string;
-}
 
 function describePosition(position: SavedPosition, mapLabel: string): string {
   if (!position.beside) return `${mapLabel} · Room ${position.roomKey}`;
@@ -48,6 +29,8 @@ interface MapLocationProps {
   campaignId: string;
   /** Changes after each Game Master reply, so a move made during the reply shows up. */
   refreshKey: number;
+  /** Called after the player changes the position here (the map redraws). */
+  onPositionChange?: () => void;
 }
 
 /** Play map names are unique, so the name identifies the map. */
@@ -55,9 +38,8 @@ function mapId(map: Pick<KnownMap, 'mapLabel'>): string {
   return map.mapLabel;
 }
 
-type ScanRow = { file_name: string; created_at: string; map_links?: unknown };
 
-export default function MapLocation({ campaignId, refreshKey }: MapLocationProps) {
+export default function MapLocation({ campaignId, refreshKey, onPositionChange }: MapLocationProps) {
   const [maps, setMaps] = useState<KnownMap[]>([]);
   const [position, setPosition] = useState<SavedPosition | null>(null);
   const [editing, setEditing] = useState(false);
@@ -70,44 +52,10 @@ export default function MapLocation({ campaignId, refreshKey }: MapLocationProps
   useEffect(() => {
     let cancelled = false;
     async function load() {
-      const supabase = createClient();
-      const [{ data: overviewRows }, { data: campaign }, scansWithLinks] = await Promise.all([
-        supabase
-          .from('campaign_embeddings')
-          .select('metadata')
-          .eq('campaign_id', campaignId)
-          .eq('source_type', 'user_pdf')
-          .eq('metadata->>category', 'map_layout')
-          .eq('metadata->>mapOverview', 'true'),
-        supabase.from('campaigns').select('current_map_position').eq('id', campaignId).maybeSingle(),
-        supabase.from('module_map_scans').select('file_name, created_at, map_links').eq('campaign_id', campaignId),
-      ]);
-      // Before the map_links column exists: every map on its own.
-      const scans = (
-        scansWithLinks.error
-          ? (await supabase.from('module_map_scans').select('file_name, created_at').eq('campaign_id', campaignId)).data
-          : scansWithLinks.data
-      ) as ScanRow[] | null;
+      const loaded = await loadPlayMaps(campaignId);
       if (cancelled) return;
-
-      const uploadedAt = new Map((scans ?? []).map((r) => [r.file_name, r.created_at]));
-      const links: Record<string, MapLinks> = {};
-      for (const r of scans ?? []) {
-        if (typeof r.map_links === 'object' && r.map_links !== null) links[r.file_name] = r.map_links as MapLinks;
-      }
-      const scanned = ((overviewRows ?? []) as { metadata: Record<string, unknown> }[])
-        .map(({ metadata }) => {
-          const fileName = String(metadata.title);
-          return scannedMapFromMetadata(
-            metadata,
-            uploadedAtOf(fileName, uploadedAt.get(fileName) ?? new Date(0).toISOString())
-          );
-        })
-        .filter((m): m is ScannedMap => m !== null);
-      setMaps(resolvePlayMaps(scanned, links).playMaps);
-
-      const saved = campaign?.current_map_position as SavedPosition | null | undefined;
-      setPosition(saved && typeof saved.mapLabel === 'string' && typeof saved.roomKey === 'string' ? saved : null);
+      setMaps(loaded.maps);
+      setPosition(loaded.position);
     }
     void load();
     return () => {
@@ -144,6 +92,21 @@ export default function MapLocation({ campaignId, refreshKey }: MapLocationProps
     }
     setPosition(next);
     setEditing(false);
+    // The fog-of-war map reveals the room the player put the party in (set by
+    // hand, so it never counts as walking through a door; not when only beside it).
+    if (next && !next.beside) {
+      await addExploredEntry(
+        createClient(),
+        campaignId,
+        seenEntry({
+          fileName: next.fileName,
+          pageNumber: next.pageNumber,
+          mapLabel: next.sourceLabel ?? next.mapLabel,
+          roomKey: next.roomKey,
+        })
+      );
+    }
+    onPositionChange?.();
   };
 
   const selectedMap = maps.find((m) => mapId(m) === draftMap);
