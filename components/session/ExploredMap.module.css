@@ -65,13 +65,14 @@
   text-align: center;
 }
 
-/* Fog over unexplored parts of the map, and the party's room. */
+/* Solid fog over unexplored parts of the map; a dim shroud over explored
+   parts away from the party's room. */
 .fog {
   fill: var(--void-border);
 }
-.ring {
-  fill: none;
-  stroke: var(--crimson);
+.shroud {
+  fill: var(--ivory);
+  fill-opacity: 0.3;
 }
 .patchTarget {
   fill: transparent;
