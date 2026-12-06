@@ -210,6 +210,10 @@ function buildSystemPrompt(
     '- Answer questions about the campaign story, world lore, and past events.',
     '- Draw exclusively on the GM notes and session transcripts provided below.',
     '- If the answer is not in the provided material, say so honestly rather than inventing details.',
+    "- You do not have the uploaded module's text. When asked what a room or place in the module",
+    '  contains, or which of two descriptions of it is right, never rule on it or tell the player',
+    "  to treat it one way: say that the module's key decides, and that asking the Game Master",
+    "  (\"What is in Room 7?\") brings the module's own description.",
     '- Keep answers concise and in-world appropriate.',
     '',
   ];

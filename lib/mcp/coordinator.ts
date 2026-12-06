@@ -40,6 +40,8 @@ game_master
     "I try to pick the lock"
     "I make camp for the night"
     "What does the room look like?"
+    "Can you describe what is in room 7?"
+    "You said room 7 was empty, but now there are items in it?"
     "I examine the strange symbol on the wall"
     "I try to intimidate the guard"
     "I greet the merchant and ask about the road north"
@@ -93,15 +95,19 @@ DISAMBIGUATION RULES (apply in order)
 ───────────────────────────────────────────
 
 1. "How does X work / Can I do X / What is the rule for X / What is the stat for X" → rules_arbiter
-2. "What was / Who was / What happened / Where did / Who hired / Remind me" (past-tense recall) → lore_keeper
-3. "Let's return to / pick up where / where did we leave off" → lore_keeper
-4. Everything else → game_master
+2. What a place, room or area contains or looks like, a request to describe it, or a
+   question about a contradiction in how it was described ("you said the room was empty")
+   → game_master (it reads the module; the lore keeper does not)
+3. "What was / Who was / What happened / Where did / Who hired / Remind me" (past-tense recall) → lore_keeper
+4. "Let's return to / pick up where / where did we leave off" → lore_keeper
+5. Everything else → game_master
 
 KEY DISTINCTIONS:
 - "I ask the barkeep her name" (NPC present, player speaking to her NOW) → game_master
 - "What was the barkeep's name?" (past recall, NPC not present) → lore_keeper
 - "I greet the merchant and ask about the road" (present action, NPC interaction) → game_master
 - "What was the merchant's name?" (past recall) → lore_keeper
+- "What is in room 7?" / "You said room 7 was empty?" (a place's contents) → game_master
 - "Build me a forest encounter" (encounter request) → game_master
 - "How do I attack?" (rule question) → rules_arbiter
 - "I attack the goblin" (action) → game_master
@@ -138,8 +144,10 @@ export async function routeMessage(message: string): Promise<AgentRole> {
         return text as AgentRole;
       }
       // Unexpected value — fall through to keyword fallback
-    } catch {
+      console.warn(`[router] Unexpected answer "${text.slice(0, 40)}"; using the keyword fallback`);
+    } catch (err) {
       // API error — fall through to keyword fallback
+      console.warn('[router] Routing call failed; using the keyword fallback:', err instanceof Error ? err.message : err);
     }
   }
 
@@ -197,9 +205,17 @@ export function likelyGameMaster(message: string): boolean {
   return keywordFallback(message) === 'game_master';
 }
 
+/** A question about what a place contains ("what is in room 7", "describe the hall"): the Game Master reads the module. */
+const PLACE_QUESTION =
+  /\b(?:what(?:'s| is| was)? in|describe|contents? of)\b.*\b(?:room|area|hall|chamber|cave|corridor)\b|\b(?:room|area)\s+[a-z]{0,3}\d/;
+
 function keywordFallback(message: string): AgentRole {
   const lower = message.toLowerCase();
   if (RULES_KEYWORDS.some((kw) => lower.includes(kw))) return 'rules_arbiter';
+  if (PLACE_QUESTION.test(lower)) return 'game_master';
   if (LORE_KEYWORDS.some((kw) => lower.includes(kw))) return 'lore_keeper';
   return 'game_master';
 }
+
+/** For tests: the keyword fallback's choice. */
+export { keywordFallback as routeByKeywords };
