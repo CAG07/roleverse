@@ -19,6 +19,17 @@ export interface HiddenExit {
   via: HiddenVia;
   /** The room it leads to ("13"), or "corridor" / "outside". */
   to: string;
+  /** For a corridor: the rooms it reaches. */
+  reaches: string[];
+}
+
+/** A room key as compared: "Room 13." and "13" are the same room. */
+export function normKey(key: string): string {
+  return key
+    .trim()
+    .toLowerCase()
+    .replace(/^room\s+/, '')
+    .replace(/[.:)]+$/, '');
 }
 
 /** One exit of a scanned room: where it leads and how. */
@@ -74,8 +85,8 @@ function isHiddenVia(via: string): via is HiddenVia {
 
 /** The hidden exits among a room's exits. */
 export function hiddenExitsOf(exits: RoomExit[]): HiddenExit[] {
-  return exits.flatMap(({ direction, via, to }) =>
-    isHiddenVia(via) ? [{ direction, via, to }] : []
+  return exits.flatMap(({ direction, via, to, reaches }) =>
+    isHiddenVia(via) ? [{ direction, via, to, reaches }] : []
   );
 }
 
@@ -126,7 +137,7 @@ export interface FogShapes {
   radius: number;
 }
 
-const norm = (key: string) => key.trim().toLowerCase();
+const norm = normKey;
 
 /** The median distance from each room to its nearest neighbour. */
 export function roomSpacing(rooms: Pick<FogRoom, 'x' | 'y'>[], fallback: number): number {
@@ -178,7 +189,8 @@ export function fogShapes(
         norm(e.to) === norm(to.key) || e.reaches.some((k) => norm(k) === norm(to.key));
       if (!reaches) return false;
       return (
-        !isHiddenVia(e.via) || isFound(from.key, { direction: e.direction, via: e.via, to: e.to })
+        !isHiddenVia(e.via) ||
+        isFound(from.key, { direction: e.direction, via: e.via, to: e.to, reaches: e.reaches })
       );
     });
   };

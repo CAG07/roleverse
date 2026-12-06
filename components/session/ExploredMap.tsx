@@ -6,7 +6,7 @@
 // exits (secret, false and trap doors) of explored rooms stay under a patch of
 // fog until the party walks through them or the player marks one found. A
 // mini map sits in the right bar; selecting it opens the full map, with a tab
-// per explored level. Drawn in the browser from data already stored (map page
+// per explored map. Drawn in the browser from data already stored (map page
 // images and the map scan's rooms), so it costs no AI. Shown only with AI
 // Assist on (SessionPageClient) and for campaigns whose uploads have maps.
 
@@ -20,11 +20,13 @@ import {
   exploredRoomSet,
   foundEntry,
   foundExitSet,
-  roomEntry,
+  roomId,
+  type ExploredRoom,
 } from '@/lib/maps/explored';
 import {
   fogShapes,
   hiddenExitsOf,
+  normKey,
   parseExits,
   viewAround,
   type FogRoom,
@@ -46,6 +48,8 @@ interface MapPage {
   label: string;
   fileName: string;
   pageNumber: number;
+  /** The scanned map's own label (part of each explored entry). */
+  sourceLabel: string;
   rooms: { key: string; x: number; y: number; connectsTo: string[]; content: string }[];
 }
 
@@ -56,25 +60,42 @@ interface Loaded {
   position: SavedPosition | null;
 }
 
-const norm = (key: string) => key.trim().toLowerCase();
+type RoomRow = { content: string; metadata: Record<string, unknown> };
 
-async function loadExploredMap(campaignId: string): Promise<Loaded | null> {
+/** Rows per request; every scanned room is read, a page of rows at a time. */
+const ROW_PAGE = 1000;
+const MAX_ROOM_ROWS = 10_000;
+
+async function loadRoomRows(campaignId: string): Promise<RoomRow[]> {
   const supabase = createClient();
-  const [{ data: auth }, play, { data: campaign }, { data: rows }] = await Promise.all([
-    supabase.auth.getUser(),
-    loadPlayMaps(campaignId),
-    supabase.from('campaigns').select('explored_rooms').eq('id', campaignId).maybeSingle(),
-    supabase
+  const rows: RoomRow[] = [];
+  for (let from = 0; from < MAX_ROOM_ROWS; from += ROW_PAGE) {
+    const { data, error } = await supabase
       .from('campaign_embeddings')
       .select('content, metadata')
       .eq('campaign_id', campaignId)
       .eq('source_type', 'user_pdf')
       .eq('metadata->>category', 'map_layout')
-      .not('metadata->>roomKey', 'is', null),
+      .not('metadata->>roomKey', 'is', null)
+      .order('id')
+      .range(from, from + ROW_PAGE - 1);
+    if (error || !data) break;
+    rows.push(...(data as RoomRow[]));
+    if (data.length < ROW_PAGE) break;
+  }
+  return rows;
+}
+
+async function loadExploredMap(campaignId: string): Promise<Loaded | null> {
+  const supabase = createClient();
+  const [{ data: auth }, play, { data: campaign }, roomRows] = await Promise.all([
+    supabase.auth.getUser(),
+    loadPlayMaps(campaignId),
+    supabase.from('campaigns').select('explored_rooms').eq('id', campaignId).maybeSingle(),
+    loadRoomRows(campaignId),
   ]);
   if (!auth.user || play.maps.length === 0) return null;
 
-  const roomRows = (rows ?? []) as { content: string; metadata: Record<string, unknown> }[];
   const pages: MapPage[] = [];
   for (const map of play.maps) {
     for (const source of map.sources) {
@@ -88,6 +109,7 @@ async function loadExploredMap(campaignId: string): Promise<Loaded | null> {
         .flatMap((r) => {
           const p = r.metadata.position as { x?: unknown; y?: unknown } | undefined;
           if (typeof p?.x !== 'number' || typeof p?.y !== 'number') return [];
+          if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return [];
           const connectsTo = Array.isArray(r.metadata.connectsTo)
             ? r.metadata.connectsTo.map(String)
             : [];
@@ -101,6 +123,7 @@ async function loadExploredMap(campaignId: string): Promise<Loaded | null> {
         label: map.mapLabel,
         fileName: source.fileName,
         pageNumber: source.pageNumber,
+        sourceLabel: source.mapLabel,
         rooms,
       });
     }
@@ -113,39 +136,41 @@ async function loadExploredMap(campaignId: string): Promise<Loaded | null> {
   };
 }
 
+function roomOf(page: MapPage, roomKey: string): ExploredRoom {
+  return {
+    fileName: page.fileName,
+    pageNumber: page.pageNumber,
+    mapLabel: page.sourceLabel,
+    roomKey,
+  };
+}
+
 /** The page the party is on, if any. */
 function pageOfPosition(pages: MapPage[], position: SavedPosition | null): MapPage | undefined {
   if (!position) return undefined;
+  const label = position.sourceLabel ?? position.mapLabel;
   return pages.find(
     (p) =>
       p.fileName === position.fileName &&
       p.pageNumber === position.pageNumber &&
-      p.rooms.some((r) => norm(r.key) === norm(position.roomKey))
+      p.sourceLabel === label &&
+      p.rooms.some((r) => normKey(r.key) === normKey(position.roomKey))
   );
 }
 
 /** The room keys explored on a page. */
 function exploredOn(page: MapPage, explored: Set<string>): Set<string> {
   return new Set(
-    page.rooms
-      .filter((r) =>
-        explored.has(
-          roomEntry({ fileName: page.fileName, pageNumber: page.pageNumber, roomKey: r.key })
-        )
-      )
-      .map((r) => norm(r.key))
+    page.rooms.filter((r) => explored.has(roomId(roomOf(page, r.key)))).map((r) => normKey(r.key))
   );
 }
 
-/** A page image's signed address and pixel size. */
+type PageImage =
+  { id: string; url: string; width: number; height: number } | { id: string; failed: true };
+
+/** A page image's signed address and pixel size, fetched again only when the page changes. */
 function usePageImage(userId: string, campaignId: string, page: MapPage | undefined) {
-  const [image, setImage] = useState<{
-    id: string;
-    url: string;
-    width: number;
-    height: number;
-  } | null>(null);
-  // Fetched again only when the page changes, not on every reload of the map.
+  const [image, setImage] = useState<PageImage | null>(null);
   const id = page?.id;
   const fileName = page?.fileName;
   const pageNumber = page?.pageNumber;
@@ -156,11 +181,18 @@ function usePageImage(userId: string, campaignId: string, page: MapPage | undefi
       const { data } = await createClient()
         .storage.from('campaign-pdfs')
         .createSignedUrl(mapImagePath(userId, campaignId, fileName, pageNumber), 3600);
-      if (!data?.signedUrl || cancelled) return;
+      if (cancelled) return;
+      if (!data?.signedUrl) {
+        setImage({ id, failed: true });
+        return;
+      }
       const img = new Image();
       img.onload = () => {
         if (!cancelled)
           setImage({ id, url: data.signedUrl, width: img.naturalWidth, height: img.naturalHeight });
+      };
+      img.onerror = () => {
+        if (!cancelled) setImage({ id, failed: true });
       };
       img.src = data.signedUrl;
     })();
@@ -189,37 +221,42 @@ function FogView({ page, image, explored, position, mini = false, onPatch }: Fog
     connectsTo: r.connectsTo,
     exits: parseExits(r.content),
   }));
-  const hiddenOf = (room: { fileName: string; pageNumber: number; roomKey: string }) => {
-    if (room.fileName !== page.fileName || room.pageNumber !== page.pageNumber) return [];
-    const r = page.rooms.find((x) => norm(x.key) === norm(room.roomKey));
+  const hiddenOf = (room: ExploredRoom) => {
+    if (roomId(room) !== roomId(roomOf(page, room.roomKey))) return [];
+    const r = page.rooms.find((x) => normKey(x.key) === normKey(room.roomKey));
     return r ? hiddenExitsOf(parseExits(r.content)) : [];
   };
   const found = foundExitSet(explored, hiddenOf);
   const current = pageOfPosition([page], position) ? position!.roomKey : null;
   const shapes = fogShapes(rooms, {
     explored: exploredOn(page, exploredRoomSet(explored)),
-    isFound: (roomKey, exit) =>
-      found.has(
-        foundEntry({ fileName: page.fileName, pageNumber: page.pageNumber, roomKey }, exit)
-      ),
+    isFound: (roomKey, exit) => found.has(foundEntry(roomOf(page, roomKey), exit)),
     current,
     width: image.width,
     height: image.height,
   });
   const focus = shapes.ring ?? shapes.holes.at(-1);
   const view = mini && focus ? viewAround(focus, shapes.radius * 9, shapes.bounds) : shapes.bounds;
-  const { x, y, width, height } = shapes.bounds;
 
+  // The fog covers the whole page, so nothing outside the map's rooms shows
+  // when the view is wider or taller than the map.
   return (
     <svg
       className={mini ? styles.miniSvg : styles.fullSvg}
       viewBox={`${view.x} ${view.y} ${view.width} ${view.height}`}
-      role="img"
+      role={onPatch ? 'group' : 'img'}
       aria-label={`Explored map of ${page.label}`}
     >
       <defs>
-        <mask id={maskId} maskUnits="userSpaceOnUse" x={x} y={y} width={width} height={height}>
-          <rect x={x} y={y} width={width} height={height} fill="white" />
+        <mask
+          id={maskId}
+          maskUnits="userSpaceOnUse"
+          x={0}
+          y={0}
+          width={image.width}
+          height={image.height}
+        >
+          <rect x={0} y={0} width={image.width} height={image.height} fill="white" />
           {shapes.bands.map((b, i) => (
             <line
               key={`b${i}`}
@@ -250,10 +287,10 @@ function FogView({ page, image, explored, position, mini = false, onPatch }: Fog
       />
       <rect
         className={styles.fog}
-        x={x}
-        y={y}
-        width={width}
-        height={height}
+        x={0}
+        y={0}
+        width={image.width}
+        height={image.height}
         mask={`url(#${maskId})`}
       />
       {shapes.ring && (
@@ -289,6 +326,14 @@ function FogView({ page, image, explored, position, mini = false, onPatch }: Fog
   );
 }
 
+function MapImageState({ image }: { image: PageImage | null }) {
+  return (
+    <span className={styles.loading}>
+      {image && 'failed' in image ? 'The map image is not available.' : 'Loading map…'}
+    </span>
+  );
+}
+
 export default function ExploredMap({ campaignId, refreshKey }: ExploredMapProps) {
   const [data, setData] = useState<Loaded | null>(null);
   const [reload, setReload] = useState(0);
@@ -318,16 +363,18 @@ export default function ExploredMap({ campaignId, refreshKey }: ExploredMapProps
 
   if (!data || data.pages.length === 0) return null;
 
+  const close = () => {
+    setOpen(false);
+    setPendingPatch(null);
+  };
+
   const markFound = async () => {
     if (!pendingPatch) return;
     const { page, patch } = pendingPatch;
     await addExploredEntry(
       createClient(),
       campaignId,
-      foundEntry(
-        { fileName: page.fileName, pageNumber: page.pageNumber, roomKey: patch.roomKey },
-        patch.exit
-      )
+      foundEntry(roomOf(page, patch.roomKey), patch.exit)
     );
     setPendingPatch(null);
     setReload((n) => n + 1);
@@ -348,7 +395,7 @@ export default function ExploredMap({ campaignId, refreshKey }: ExploredMapProps
           }}
           aria-label="Open the full explored map"
         >
-          {miniImage ? (
+          {miniImage && !('failed' in miniImage) ? (
             <FogView
               page={miniPage}
               image={miniImage}
@@ -357,14 +404,14 @@ export default function ExploredMap({ campaignId, refreshKey }: ExploredMapProps
               mini
             />
           ) : (
-            <span className={styles.loading}>Loading map…</span>
+            <MapImageState image={miniImage} />
           )}
           <span className={styles.miniCaption}>{miniPage.label}</span>
         </button>
       )}
 
       {open && fullPage && (
-        <div className={styles.overlay} role="presentation" onClick={() => setOpen(false)}>
+        <div className={styles.overlay} role="presentation" onClick={close}>
           <div
             className={styles.dialog}
             role="dialog"
@@ -375,7 +422,7 @@ export default function ExploredMap({ campaignId, refreshKey }: ExploredMapProps
             <button
               type="button"
               className={styles.closeBtn}
-              onClick={() => setOpen(false)}
+              onClick={close}
               aria-label="Close the map"
             >
               <X size={16} />
@@ -389,7 +436,10 @@ export default function ExploredMap({ campaignId, refreshKey }: ExploredMapProps
                     role="tab"
                     aria-selected={p.id === fullPage.id}
                     className={`${styles.tab}${p.id === fullPage.id ? ` ${styles.tabActive}` : ''}`}
-                    onClick={() => setTab(p.id)}
+                    onClick={() => {
+                      setTab(p.id);
+                      setPendingPatch(null);
+                    }}
                   >
                     {p.label}
                   </button>
@@ -397,7 +447,7 @@ export default function ExploredMap({ campaignId, refreshKey }: ExploredMapProps
               </div>
             )}
             <div className={styles.fullArea}>
-              {fullImage ? (
+              {fullImage && !('failed' in fullImage) ? (
                 <FogView
                   page={fullPage}
                   image={fullImage}
@@ -406,7 +456,7 @@ export default function ExploredMap({ campaignId, refreshKey }: ExploredMapProps
                   onPatch={(patch) => setPendingPatch({ page: fullPage, patch })}
                 />
               ) : (
-                <span className={styles.loading}>Loading map…</span>
+                <MapImageState image={fullImage} />
               )}
             </div>
             {pendingPatch ? (

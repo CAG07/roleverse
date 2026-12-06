@@ -316,8 +316,15 @@ export async function saveMapPosition(
     .update({ current_map_position: position })
     .eq('id', campaignId);
   if (error) console.warn('[map-rooms] Failed to save the party position:', error.message);
-  // The session's fog-of-war map reveals the rooms on the party's trail.
-  else await addExploredEntry(supabase, campaignId, roomEntry(room));
+  // The session's fog-of-war map reveals the rooms on the party's trail (not
+  // a room the party is only beside, in a corridor or entrance).
+  else if (!beside) {
+    await addExploredEntry(
+      supabase,
+      campaignId,
+      roomEntry({ fileName: room.fileName, pageNumber: room.pageNumber, mapLabel: room.sourceLabel, roomKey: room.roomKey })
+    );
+  }
 }
 
 /**

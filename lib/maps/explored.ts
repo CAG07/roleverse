@@ -1,82 +1,147 @@
 // lib/maps/explored.ts
 // What the party has explored, for the session's fog-of-war map, kept in
-// campaigns.explored_rooms as a list of short keys:
-//   room|<file>|<page>|<room key>                  the trail of rooms, in order
-//   found|<file>|<page>|<room key>|<wall>|<exit>   a hidden exit marked found
-// The trail keeps its order, so two rooms next to each other in it are a
-// move: walking through a secret door between them marks that door found.
+// campaigns.explored_rooms as a list of short keys. <map> is the scanned
+// map's own label, so two maps printed on one page stay apart.
+//   room|<file>|<page>|<map>|<room key>     a move the Game Master recorded
+//   seen|<file>|<page>|<map>|<room key>     a position the player set by hand
+//   found|<file>|<page>|<map>|<room key>|<wall>|<exit>  a hidden exit marked found
+// The room and seen entries form the party's trail, in order. Two Game
+// Master moves next to each other in it are a walk from one room to the
+// next: going through a secret door between them marks that door found. A
+// position set by hand (a correction, say) never counts as a walk.
 
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { HiddenExit } from './fog';
+import { normKey, type HiddenExit } from './fog';
 
-/** Most entries kept; the oldest go first. */
+/** Most entries kept. Repeat visits go first, then the oldest rooms; found marks are kept. */
 export const MAX_EXPLORED_ENTRIES = 2000;
 
 export interface ExploredRoom {
   fileName: string;
   pageNumber: number;
+  /** The scanned map's own label. */
+  mapLabel: string;
   roomKey: string;
 }
 
-const norm = (key: string) => key.trim().toLowerCase();
+type TrailKind = 'room' | 'seen';
 
+/** A room's identity in the list: file, page, map and key. */
+export function roomId(room: ExploredRoom): string {
+  return `${room.fileName}|${room.pageNumber}|${room.mapLabel}|${normKey(room.roomKey)}`;
+}
+
+/** A move the Game Master recorded. */
 export function roomEntry(room: ExploredRoom): string {
-  return `room|${room.fileName}|${room.pageNumber}|${norm(room.roomKey)}`;
+  return `room|${roomId(room)}`;
+}
+
+/** A position the player set by hand. */
+export function seenEntry(room: ExploredRoom): string {
+  return `seen|${roomId(room)}`;
 }
 
 export function foundEntry(
   room: ExploredRoom,
   exit: Pick<HiddenExit, 'direction' | 'via'>
 ): string {
-  return `found|${room.fileName}|${room.pageNumber}|${norm(room.roomKey)}|${exit.direction ?? ''}|${exit.via}`;
+  return `found|${roomId(room)}|${exit.direction ?? ''}|${exit.via}`;
 }
 
-/** The list with an entry added: a room only when it isn't already the last room in the trail; a found exit once. */
+interface TrailStep extends ExploredRoom {
+  kind: TrailKind;
+  id: string;
+}
+
+function parseTrail(entry: string): TrailStep | null {
+  const parts = entry.split('|');
+  const kind = parts[0];
+  if ((kind !== 'room' && kind !== 'seen') || parts.length < 5) return null;
+  const roomKey = parts[parts.length - 1];
+  const mapLabel = parts[parts.length - 2];
+  const pageNumber = Number(parts[parts.length - 3]);
+  const fileName = parts.slice(1, -3).join('|');
+  if (!Number.isFinite(pageNumber)) return null;
+  const room = { fileName, pageNumber, mapLabel, roomKey };
+  return { ...room, kind, id: roomId(room) };
+}
+
+const isTrail = (entry: string) => entry.startsWith('room|') || entry.startsWith('seen|');
+
+/**
+ * Keeps the list within MAX_EXPLORED_ENTRIES: repeat visits go first (the
+ * room stays explored through its later visit), then the oldest trail
+ * entries. Found marks are never dropped.
+ */
+function trimmed(list: string[]): string[] {
+  if (list.length <= MAX_EXPLORED_ENTRIES) return list;
+  let excess = list.length - MAX_EXPLORED_ENTRIES;
+  const lastIndex = new Map<string, number>();
+  list.forEach((e, i) => {
+    const step = parseTrail(e);
+    if (step) lastIndex.set(step.id, i);
+  });
+  let next = list.filter((e, i) => {
+    if (excess === 0) return true;
+    const step = parseTrail(e);
+    if (step && lastIndex.get(step.id)! > i) {
+      excess--;
+      return false;
+    }
+    return true;
+  });
+  next = next.filter((e) => {
+    if (excess === 0 || !isTrail(e)) return true;
+    excess--;
+    return false;
+  });
+  return next;
+}
+
+/** The list with an entry added: a trail entry unless it repeats the last place in the trail; a found mark once. */
 export function withEntry(list: string[], entry: string): string[] {
-  if (entry.startsWith('room|')) {
-    const lastRoom = [...list].reverse().find((e) => e.startsWith('room|'));
-    if (lastRoom === entry) return list;
+  const step = parseTrail(entry);
+  if (step) {
+    const last = [...list].reverse().find(isTrail);
+    const lastStep = last ? parseTrail(last) : null;
+    if (lastStep && lastStep.id === step.id && lastStep.kind === step.kind) return list;
   } else if (list.includes(entry)) {
     return list;
   }
-  const next = [...list, entry];
-  return next.length > MAX_EXPLORED_ENTRIES ? next.slice(next.length - MAX_EXPLORED_ENTRIES) : next;
+  return trimmed([...list, entry]);
 }
 
-function parseRoom(entry: string): ExploredRoom | null {
-  const parts = entry.split('|');
-  if (parts[0] !== 'room' || parts.length < 4) return null;
-  const pageNumber = Number(parts[parts.length - 2]);
-  const roomKey = parts[parts.length - 1];
-  const fileName = parts.slice(1, -2).join('|');
-  return Number.isFinite(pageNumber) ? { fileName, pageNumber, roomKey } : null;
-}
-
-/** The explored rooms, as room entries (a set for lookups). */
+/** The explored rooms' ids (roomId), from the whole trail. */
 export function exploredRoomSet(list: string[]): Set<string> {
-  return new Set(list.filter((e) => e.startsWith('room|')));
+  return new Set(list.map(parseTrail).flatMap((s) => (s ? [s.id] : [])));
 }
 
 /**
- * The hidden exits found: those marked by the player, plus each one the party
- * walked through (two rooms next to each other in the trail, on the same page,
- * joined by a hidden exit of either room).
+ * The hidden exits found: those the player marked, plus each one the party
+ * walked through (two Game Master moves next to each other in the trail, on
+ * the same map, joined by a hidden exit of either room, directly or along a
+ * corridor).
  */
 export function foundExitSet(
   list: string[],
   hiddenExits: (room: ExploredRoom) => HiddenExit[]
 ): Set<string> {
   const found = new Set(list.filter((e) => e.startsWith('found|')));
-  const trail = list.map(parseRoom).filter((r): r is ExploredRoom => r !== null);
+  const trail = list.map(parseTrail).filter((s): s is TrailStep => s !== null);
   for (let i = 1; i < trail.length; i++) {
     const [a, b] = [trail[i - 1], trail[i]];
-    if (a.fileName !== b.fileName || a.pageNumber !== b.pageNumber) continue;
+    if (a.kind !== 'room' || b.kind !== 'room') continue;
+    if (a.fileName !== b.fileName || a.pageNumber !== b.pageNumber || a.mapLabel !== b.mapLabel)
+      continue;
     for (const [from, to] of [
       [a, b],
       [b, a],
     ]) {
+      const toKey = normKey(to.roomKey);
       for (const exit of hiddenExits(from)) {
-        if (norm(exit.to) === norm(to.roomKey)) found.add(foundEntry(from, exit));
+        if (normKey(exit.to) === toKey || exit.reaches.some((k) => normKey(k) === toKey)) {
+          found.add(foundEntry(from, exit));
+        }
       }
     }
   }
@@ -89,8 +154,9 @@ function asList(value: unknown): string[] {
 
 /**
  * Adds an entry to a campaign's list (read, add, write). Best effort: a lost
- * write in a race only leaves one room fogged. Works with the server or the
- * browser client; RLS limits it to the campaign's owner.
+ * write in a race only leaves one room fogged or one mark to make again.
+ * Works with the server or the browser client; RLS limits it to the
+ * campaign's owner.
  */
 export async function addExploredEntry(
   supabase: SupabaseClient,

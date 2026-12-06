@@ -11,7 +11,7 @@
 
 import { useEffect, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
-import { addExploredEntry, roomEntry } from '@/lib/maps/explored';
+import { addExploredEntry, seenEntry } from '@/lib/maps/explored';
 import { loadPlayMaps, type SavedPosition } from './play-maps';
 import { playMapOfPosition, sourceWithRoom, type PlayMap } from '@/lib/rag/map-links';
 import styles from './MapLocation.module.css';
@@ -92,8 +92,20 @@ export default function MapLocation({ campaignId, refreshKey, onPositionChange }
     }
     setPosition(next);
     setEditing(false);
-    // The fog-of-war map reveals the room the player moved the party to.
-    if (next) await addExploredEntry(createClient(), campaignId, roomEntry(next));
+    // The fog-of-war map reveals the room the player put the party in (set by
+    // hand, so it never counts as walking through a door; not when only beside it).
+    if (next && !next.beside) {
+      await addExploredEntry(
+        createClient(),
+        campaignId,
+        seenEntry({
+          fileName: next.fileName,
+          pageNumber: next.pageNumber,
+          mapLabel: next.sourceLabel ?? next.mapLabel,
+          roomKey: next.roomKey,
+        })
+      );
+    }
     onPositionChange?.();
   };
 
