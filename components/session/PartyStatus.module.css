@@ -220,3 +220,42 @@
   font-size: 0.8375rem;
   color: var(--ivory-dim);
 }
+
+/* Stacked box (the right bar fits two boxes per rank, about 115px each):
+   portrait or initials on top, then the full-width name, then class and HP.
+   The move handle sits in the top-right corner. Placed last so these win. */
+.memberBox {
+  position: relative;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 0.35rem 0.3rem 0.3rem;
+}
+.openButton {
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  width: 100%;
+}
+.memberText {
+  width: 100%;
+}
+.memberTop {
+  justify-content: center;
+}
+.memberName {
+  flex: 0 1 auto;
+  text-align: center;
+}
+.memberClass {
+  flex: 1;
+}
+.memberHp {
+  flex-shrink: 0;
+}
+.moveHandle {
+  position: absolute;
+  top: 0.15rem;
+  right: 0.1rem;
+  align-self: auto;
+  padding: 0.1rem;
+}
