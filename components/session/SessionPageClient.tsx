@@ -2,13 +2,11 @@
 
 import { useState, useCallback, useEffect, useRef, type CSSProperties } from 'react';
 import { useRouter } from 'next/navigation';
-import Link from 'next/link';
-import { ChevronDown, ChevronUp, Maximize2 } from 'lucide-react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
 import SessionSidebar from '@/components/session/SessionSidebar';
 import SceneDisplay from '@/components/session/SceneDisplay';
 import ChatWindow from '@/components/session/ChatWindow';
 import JournalPanel from '@/components/session/JournalPanel';
-import CharacterSheet from '@/components/character/CharacterSheet';
 import CharacterSheetModal from '@/components/character/CharacterSheetModal';
 import { assembleCharacterData } from '@/lib/character/assembleCharacterData';
 import { createClient } from '@/lib/supabase/client';
@@ -118,7 +116,6 @@ export default function SessionPageClient({
   const [prevSceneMedia, setPrevSceneMedia] = useState<SceneMedia | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileTab>('chat');
   const [selectedCharacterId, setSelectedCharacterId] = useState<string | null>(null);
-  const [sheetMaximized, setSheetMaximized] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
   const [chatFontSize, setChatFontSize] = useState<number>(() => {
@@ -355,7 +352,7 @@ export default function SessionPageClient({
         <div
           className={`${styles.colRight}${mobileTab === 'character' ? ` ${styles.mobileActive}` : ''}`}
         >
-          {/* Party: the marching order; a box opens that character's sheet below. */}
+          {/* Party: the marching order; a box opens that character's full sheet. */}
           {partyStatus.length > 0 ? (
             <>
               <PartyStatus
@@ -363,7 +360,7 @@ export default function SessionPageClient({
                 marchingOrder={marchingOrder}
                 onMarchingOrderChange={handleMarchingOrderChange}
                 selectedId={selectedCharacterId}
-                onOpenCharacter={(id) => setSelectedCharacterId((current) => (current === id ? null : id))}
+                onOpenCharacter={setSelectedCharacterId}
               />
               {marchingOrderSaveFailed && (
                 <p className={styles.marchingOrderError} role="alert">
@@ -379,58 +376,21 @@ export default function SessionPageClient({
             </div>
           )}
 
-          {/* Character sheet */}
-          {selectedCharacterData && selectedCharacter ? (
-            <>
-              <div className={styles.sheetHeaderRow}>
-                <span className={styles.sectionLabel}>Character</span>
-                <div className={styles.sheetHeaderActions}>
-                  <Link
-                    href={editCharacterHref(campaignId, selectedCharacter.id, 'session')}
-                    className={styles.editSheetLink}
-                  >
-                    Edit sheet
-                  </Link>
-                  <button
-                    type="button"
-                    className={styles.maximizeBtn}
-                    onClick={() => setSheetMaximized(true)}
-                    aria-label="Maximize character sheet"
-                    title="Maximize character sheet"
-                  >
-                    <Maximize2 size={12} />
-                  </button>
-                </div>
-              </div>
-              <CharacterSheet
-                characterId={selectedCharacter.id}
-                gameSystem={gameSystem}
-                characterData={selectedCharacterData}
-                equipment={selectedCharacter.equipment ?? []}
-                rawGameDataStats={selectedCharacter.game_data_stats ?? {}}
-                funnelParty={funnelParty}
-                compact
-              />
-              <CharacterSheetModal
-                open={sheetMaximized}
-                onClose={() => setSheetMaximized(false)}
-                characterId={selectedCharacter.id}
-                gameSystem={gameSystem}
-                characterData={selectedCharacterData}
-                equipment={selectedCharacter.equipment ?? []}
-                rawGameDataStats={selectedCharacter.game_data_stats ?? {}}
-                funnelParty={funnelParty}
-                avatarUrl={selectedCharacter.avatar_url ?? null}
-                onAvatarChange={(url) => handleAvatarChange(selectedCharacter.id, url)}
-                editHref={editCharacterHref(campaignId, selectedCharacter.id, 'session')}
-              />
-            </>
-          ) : (
-            characters.length > 0 && (
-              <div className={styles.noCharacter}>
-                <p className={styles.noCharacterText}>Select a character above to view their sheet</p>
-              </div>
-            )
+          {/* A Party box opens that character's full sheet. */}
+          {selectedCharacterData && selectedCharacter && (
+            <CharacterSheetModal
+              open
+              onClose={() => setSelectedCharacterId(null)}
+              characterId={selectedCharacter.id}
+              gameSystem={gameSystem}
+              characterData={selectedCharacterData}
+              equipment={selectedCharacter.equipment ?? []}
+              rawGameDataStats={selectedCharacter.game_data_stats ?? {}}
+              funnelParty={funnelParty}
+              avatarUrl={selectedCharacter.avatar_url ?? null}
+              onAvatarChange={(url) => handleAvatarChange(selectedCharacter.id, url)}
+              editHref={editCharacterHref(campaignId, selectedCharacter.id, 'session')}
+            />
           )}
 
           <div className={styles.panelDivider} />
