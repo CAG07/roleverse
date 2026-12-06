@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { Shield } from 'lucide-react';
 import styles from './BaseSheet.module.css';
 import InlineNumberEditor from '../InlineNumberEditor';
-import EquipmentList from '../EquipmentList';
+import InventoryList from '../InventoryList';
 import CustomFieldsSection from '../CustomFieldsSection';
 import { updateCharacterHp } from '@/lib/characters/character-updates';
 import { useHpUpdate } from '@/lib/characters/hp-update-context';
@@ -35,7 +35,7 @@ interface BaseSheetProps {
   hiddenFieldKeys?: string[];
   /** Compact display for the in-session panel: only the header, ability scores, HP, and
    *  fields marked `keyStat` in the schema (e.g. AC, THAC0, Perception) — everything else
-   *  (saves, skills, features, spells, class-specific extras, custom fields, equipment)
+   *  (saves, skills, features, spells, class-specific extras, custom fields, inventory)
    *  is reserved for the full/maximized sheet. */
   compact?: boolean;
 }
@@ -291,7 +291,7 @@ export default function BaseSheet({
 
           <CustomFieldsSection characterId={characterId} customFields={customFields} />
 
-          <EquipmentList items={equipment} />
+          <InventoryList items={equipment} characterId={characterId} />
         </>
       )}
     </div>

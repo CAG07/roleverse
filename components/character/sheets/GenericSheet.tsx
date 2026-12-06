@@ -1,12 +1,13 @@
 'use client';
 
 import styles from './GenericSheet.module.css';
-import EquipmentList from '../EquipmentList';
+import InventoryList from '../InventoryList';
 
 interface GenericSheetProps {
   data: Record<string, unknown>;
   systemName: string;
   equipment?: unknown[];
+  characterId?: string;
 }
 
 function renderValue(value: unknown): string {
@@ -15,7 +16,7 @@ function renderValue(value: unknown): string {
   return String(value);
 }
 
-export default function GenericSheet({ data, systemName, equipment = [] }: GenericSheetProps) {
+export default function GenericSheet({ data, systemName, equipment = [], characterId }: GenericSheetProps) {
   const entries = Object.entries(data);
 
   return (
@@ -34,7 +35,7 @@ export default function GenericSheet({ data, systemName, equipment = [] }: Gener
         ))}
       </div>
 
-      <EquipmentList items={equipment} />
+      <InventoryList items={equipment} characterId={characterId} />
     </div>
   );
 }

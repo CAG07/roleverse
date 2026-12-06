@@ -105,6 +105,11 @@ export default function CharacterSheet({
         />
       );
     default:
-      return <GenericSheet data={characterData} systemName={gameSystem} equipment={equipment} />;
+      return <GenericSheet
+          data={characterData}
+          systemName={gameSystem}
+          equipment={equipment}
+          characterId={characterId}
+        />;
   }
 }

@@ -15,6 +15,8 @@ import MapLocation from '@/components/session/MapLocation';
 import ExploredMap from '@/components/session/ExploredMap';
 import SessionNotes from '@/components/session/SessionNotes';
 import { HpUpdateContext } from '@/lib/characters/hp-update-context';
+import { InventoryUpdateContext } from '@/lib/characters/inventory-update-context';
+import type { InventoryItem } from '@/lib/character/inventory';
 import {
   CharacterDataUpdateContext,
   type CharacterDataUpdateCallback,
@@ -86,6 +88,10 @@ export default function SessionPageClient({
         return { ...c, [column]: { ...current, [key]: value } };
       })
     );
+  }, []);
+  // Items added, changed or removed on the sheet stay in the session's copy.
+  const handleInventoryChange = useCallback((characterId: string, items: InventoryItem[]) => {
+    setCharacters((prev) => prev.map((c) => (c.id === characterId ? { ...c, equipment: items } : c)));
   }, []);
   // A portrait added or removed on the sheet shows at once in the Party box.
   const handleAvatarChange = useCallback((characterId: string, url: string | null) => {
@@ -244,6 +250,7 @@ export default function SessionPageClient({
   return (
     <HpUpdateContext.Provider value={handleCharacterHpChange}>
     <CharacterDataUpdateContext.Provider value={handleCharacterDataChange}>
+    <InventoryUpdateContext.Provider value={handleInventoryChange}>
     <div className={styles.sessionRoot}>
       {/* Confirm Stop Session dialog */}
       {confirmStop && (
@@ -410,6 +417,7 @@ export default function SessionPageClient({
         </div>
       </div>
     </div>
+    </InventoryUpdateContext.Provider>
     </CharacterDataUpdateContext.Provider>
     </HpUpdateContext.Provider>
   );

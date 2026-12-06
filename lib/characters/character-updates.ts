@@ -5,6 +5,7 @@
 // dedicated /api/characters route to go through.
 
 import { createClient } from '@/lib/supabase/client';
+import { normalizeInventory, type InventoryItem } from '@/lib/character/inventory';
 
 /** Throws on failure so callers that need to know (e.g. a confirm/retry UI) can
  *  react — fire-and-forget callers that don't care should still catch it themselves. */
@@ -78,6 +79,46 @@ export async function updateCharacterGameDataKey(
     // Zero rows: the row changed after our read — loop to re-read and re-apply.
   }
   const conflict = new Error(`Character ${column}.${key} kept changing during the save; gave up after retries.`);
+  console.error(conflict);
+  throw conflict;
+}
+
+/**
+ * Changes a character's inventory (characters.equipment). The edit is applied
+ * to the list as freshly read, and written only if the row's `updated_at` is
+ * unchanged since that read, so two edits (the sheet in a session and the
+ * Edit Character page, say) never overwrite each other; on a clash it re-reads
+ * and applies the edit again. Returns the list as saved. Throws on failure.
+ */
+export async function updateCharacterInventory(
+  characterId: string,
+  edit: (items: InventoryItem[]) => InventoryItem[]
+): Promise<InventoryItem[]> {
+  const supabase = createClient();
+  for (let attempt = 0; attempt < KEY_UPDATE_ATTEMPTS; attempt++) {
+    const { data, error: readError } = await supabase
+      .from('characters')
+      .select('equipment, updated_at')
+      .eq('id', characterId)
+      .single();
+    if (readError) {
+      console.error('Failed to read character inventory', readError);
+      throw readError;
+    }
+    const row = data as { equipment?: unknown; updated_at?: string | null } | null;
+    const next = edit(normalizeInventory(row?.equipment));
+    const readAt = row?.updated_at;
+
+    let update = supabase.from('characters').update({ equipment: next }).eq('id', characterId);
+    update = readAt ? update.eq('updated_at', readAt) : update.is('updated_at', null);
+    const { data: written, error } = await update.select('id');
+    if (error) {
+      console.error('Failed to update character inventory', error);
+      throw error;
+    }
+    if (written && written.length > 0) return next;
+  }
+  const conflict = new Error('Character inventory kept changing during the save; gave up after retries.');
   console.error(conflict);
   throw conflict;
 }
