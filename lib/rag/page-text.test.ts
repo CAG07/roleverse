@@ -44,3 +44,47 @@ describe('pageTextWithLabelsInPlace', () => {
     expect(pageTextWithLabelsInPlace(items)).toBe('First line\nSecond line\n');
   });
 });
+
+describe('pageTextWithLabelsInPlace leaves numbers stored with their line alone', () => {
+  it('keeps table cells, contents page numbers and per-digit keys in place', () => {
+    // A table row whose last cell sits level with the other column's prose.
+    const table = [
+      item('1 Goblin', 30, 600, 60, false),
+      item('2-8', 200, 600, 15, true),
+      item('Due to the width of the corridor', 230, 600),
+    ];
+    expect(pageTextWithLabelsInPlace(table)).toBe(
+      '1 Goblin2-8\nDue to the width of the corridor\n'
+    );
+    // A key split into one item per digit.
+    const digits = [
+      item('1', 30, 500, 5, false),
+      item('0', 35, 500, 5, false),
+      item('.', 40, 500, 2, false),
+      item(' The Gorevitch house', 45, 500),
+    ];
+    expect(pageTextWithLabelsInPlace(digits)).toBe('10. The Gorevitch house\n');
+  });
+
+  it('keeps the line break of a moved label that ended a line', () => {
+    const items = [
+      item('Last line of room 6.', 30, 640, 200, true),
+      item('7.', 316, 601, 8, true),
+      item('Room 6 text continues.', 30, 588),
+      item('This room contains', 356, 601),
+    ];
+    expect(pageTextWithLabelsInPlace(items)).toBe(
+      'Last line of room 6.\nRoom 6 text continues.\n7. This room contains\n'
+    );
+    // Stored mid-line (after text with no break), it still ends that line.
+    const midLine = [
+      item('Room 6 ends here', 30, 640, 200, false),
+      item('7.', 316, 601, 8, true),
+      item('More of room 6', 30, 588),
+      item('This room contains', 356, 601),
+    ];
+    expect(pageTextWithLabelsInPlace(midLine)).toBe(
+      'Room 6 ends here\nMore of room 6\n7. This room contains\n'
+    );
+  });
+});

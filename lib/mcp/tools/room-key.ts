@@ -327,7 +327,8 @@ export function extractKeyedEntry(
  * spot stay in the running.
  */
 export function earliestPassages<T extends { place: TextPlace }>(found: T[]): T[] {
-  if (found.length < 2) return found;
+  // Page numbers only compare within one file.
+  if (found.length < 2 || new Set(found.map((c) => c.place.file)).size > 1) return found;
   const firstPage = Math.min(...found.map((c) => c.place.page));
   const onPage = found.filter((c) => c.place.page === firstPage);
   const ordered = onPage.filter((c) => c.place.order !== null);

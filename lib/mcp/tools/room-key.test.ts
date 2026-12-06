@@ -384,3 +384,11 @@ describe('earliestPassages', () => {
     expect(earliestPassages([at(19, null), at(19, 3), at(32, 0)])).toEqual([at(19, null), at(19, 3)]);
   });
 });
+
+describe('earliestPassages across files', () => {
+  it("doesn't compare page numbers between different uploads", () => {
+    const a = { place: { file: 'a.pdf', page: 19, order: 0, chunk: 'a', offset: 0 } };
+    const b = { place: { file: 'b.pdf', page: 3, order: 0, chunk: 'b', offset: 0 } };
+    expect(earliestPassages([a, b])).toEqual([a, b]);
+  });
+});

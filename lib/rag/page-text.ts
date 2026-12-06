@@ -27,6 +27,30 @@ function isLabel(item: PageTextItem): boolean {
   return item.str.length <= 8 && LABEL.test(item.str);
 }
 
+function sameBaseline(a: PageTextItem, b: PageTextItem): boolean {
+  return Math.abs(a.y - b.y) <= MAX_BASELINE_DIFF;
+}
+
+/** The nearest non-blank item stored before (step -1) or after (step 1) item i. */
+function storedNeighbour(items: PageTextItem[], i: number, step: 1 | -1): PageTextItem | null {
+  for (let j = i + step; j >= 0 && j < items.length; j += step) {
+    if (items[j].str.trim()) return items[j];
+  }
+  return null;
+}
+
+/**
+ * A label stored apart from its line: neither item stored next to it is on
+ * its baseline. A number stored in sequence with its line (a table cell, a
+ * page number in a contents line, a key split into one item per digit) stays
+ * where it is.
+ */
+function storedApart(items: PageTextItem[], i: number): boolean {
+  const before = storedNeighbour(items, i, -1);
+  const after = storedNeighbour(items, i, 1);
+  return !(before && sameBaseline(before, items[i])) && !(after && sameBaseline(after, items[i]));
+}
+
 /**
  * The item a label belongs before: the nearest text to its right on the same
  * baseline, within MAX_GAP. -1 when there is none, or when it already follows
@@ -39,7 +63,7 @@ function labelTarget(items: PageTextItem[], i: number): number {
   for (let j = 0; j < items.length; j++) {
     const item = items[j];
     if (j === i || !item.str.trim() || isLabel(item)) continue;
-    if (Math.abs(item.y - label.y) > MAX_BASELINE_DIFF) continue;
+    if (!sameBaseline(item, label)) continue;
     const gap = item.x - right;
     if (gap < -1 || gap > MAX_GAP) continue;
     if (best < 0 || item.x < items[best].x) best = j;
@@ -54,7 +78,7 @@ export function pageTextWithLabelsInPlace(items: PageTextItem[]): string {
   const moved = new Map<number, number[]>(); // target index -> labels to put before it
   const skip = new Set<number>();
   items.forEach((item, i) => {
-    if (!isLabel(item)) return;
+    if (!isLabel(item) || !storedApart(items, i)) return;
     const target = labelTarget(items, i);
     if (target < 0) return;
     skip.add(i);
@@ -64,6 +88,8 @@ export function pageTextWithLabelsInPlace(items: PageTextItem[]): string {
   items.forEach((item, i) => {
     for (const l of moved.get(i) ?? []) text += `${items[l].str.trim()} `;
     if (!skip.has(i)) text += item.str + (item.hasEOL ? '\n' : '');
+    // A moved label that ended a line still ends it.
+    else if (item.hasEOL && text && !text.endsWith('\n')) text += '\n';
   });
   return text;
 }
