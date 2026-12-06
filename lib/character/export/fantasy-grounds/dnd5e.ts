@@ -18,6 +18,7 @@
 // family.
 import type { AssembledCharacterData } from '@/lib/types/character';
 import { abilityModifier, characterDocument, group, idList, leaf, mentionedIn } from './xml';
+import { inventoryListXml, inventoryNoteLines } from './inventory';
 
 const ABILITIES: { full: string; tag: string; abbr: string }[] = [
   { full: 'Strength', tag: 'strength', abbr: 'STR' },
@@ -48,14 +49,6 @@ const SKILLS: { key: string; name: string; ability: string }[] = [
   { key: 'stealth', name: 'Stealth', ability: 'dexterity' },
   { key: 'survival', name: 'Survival', ability: 'wisdom' },
 ];
-
-function equipmentItemNode(raw: unknown): string {
-  const r = (raw && typeof raw === 'object' ? raw : { name: String(raw) }) as Record<string, unknown>;
-  const name = (r.name as string) ?? (r.item as string) ?? (r.title as string) ?? 'Unknown item';
-  const count = (r.quantity as number) ?? (r.qty as number) ?? (r.count as number) ?? 1;
-  const weight = (r.weight as number) ?? (r.lbs as number) ?? 0;
-  return [leaf('name', 'string', name), leaf('count', 'number', count), leaf('weight', 'number', weight)].join('');
-}
 
 export function exportDnd5e(data: AssembledCharacterData, equipment: unknown[]): string {
   const abilityScores = (data.abilityScores as Record<string, number>) ?? {};
@@ -129,7 +122,7 @@ export function exportDnd5e(data: AssembledCharacterData, equipment: unknown[]):
     languages.map((l) => leaf('name', 'string', l))
   );
 
-  const inventorylistXml = idList('inventorylist', equipment.map(equipmentItemNode));
+  const inventorylistXml = inventoryListXml(equipment);
 
   // Sub-tag naming (spellslotsN, not levelN) confirmed via a real DCC export's
   // <powermeta><spellslots1><max>... structure — same CoreRPG-derived convention.
@@ -190,6 +183,7 @@ export function exportDnd5e(data: AssembledCharacterData, equipment: unknown[]):
       ? [`Feats: ${(data.feats as string[]).join(', ')}`]
       : []),
   ];
+  notesParts.push(...inventoryNoteLines(equipment));
   const notesXml = notesParts.length > 0 ? leaf('notes', 'string', notesParts.join('\n')) : '';
 
   const inner = [

@@ -36,6 +36,7 @@
 // the data is visible somewhere regardless.
 import type { AssembledCharacterData } from '@/lib/types/character';
 import { characterDocument, diceLeaf, group, idList, leaf } from './xml';
+import { inventoryListXml, inventoryNoteLines } from './inventory';
 
 const ABILITIES: { full: string; tag: string }[] = [
   { full: 'Strength', tag: 'strength' },
@@ -123,15 +124,7 @@ export function exportDcc(data: AssembledCharacterData, equipment: unknown[]): s
     languages.map((l) => leaf('name', 'string', l))
   );
 
-  const inventorylistXml = idList(
-    'inventorylist',
-    equipment.map((raw) => {
-      const r = (raw && typeof raw === 'object' ? raw : { name: String(raw) }) as Record<string, unknown>;
-      const name = (r.name as string) ?? (r.item as string) ?? 'Unknown item';
-      const count = (r.quantity as number) ?? (r.qty as number) ?? (r.count as number) ?? 1;
-      return [leaf('name', 'string', name), leaf('count', 'number', count)].join('');
-    })
-  );
+  const inventorylistXml = inventoryListXml(equipment);
 
   const weaponlistXml = idList(
     'weaponlist',
@@ -167,6 +160,7 @@ export function exportDcc(data: AssembledCharacterData, equipment: unknown[]): s
       ? [`Attack & Damage Modifiers: ${Object.entries(attackModifiers).map(([k, v]) => `${k} ${v}`).join(', ')}`]
       : []),
   ];
+  notesParts.push(...inventoryNoteLines(equipment));
   const notesXml = notesParts.length > 0 ? leaf('notes', 'string', notesParts.join('\n')) : '';
 
   const inner = [

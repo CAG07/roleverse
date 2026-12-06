@@ -73,6 +73,7 @@
 import type { AssembledCharacterData } from '@/lib/types/character';
 import { characterDocument, diceLeaf, group, idList, leaf } from './xml';
 import { formatMemorizedSpellLines } from '@/lib/character/spellbook';
+import { inventoryListXml, inventoryNoteLines } from './inventory';
 
 const THIEF_SKILL_LABELS: Record<string, string> = {
   pickPockets: 'Pick Pockets',
@@ -301,15 +302,7 @@ export function exportAdd(gameSystem: 'ADD1E' | 'ADD2E', data: AssembledCharacte
     languages.map((l) => leaf('name', 'string', l))
   );
 
-  const inventorylistXml = idList(
-    'inventorylist',
-    equipment.map((raw) => {
-      const r = (raw && typeof raw === 'object' ? raw : { name: String(raw) }) as Record<string, unknown>;
-      const name = (r.name as string) ?? (r.item as string) ?? 'Unknown item';
-      const count = (r.quantity as number) ?? (r.qty as number) ?? (r.count as number) ?? 1;
-      return [leaf('name', 'string', name), leaf('count', 'number', count)].join('');
-    })
-  );
+  const inventorylistXml = inventoryListXml(equipment);
 
   // Confirmed real structure (Adran Holimion sample): attackbonus/carried/
   // damagelist (one dice entry with an optional bonus)/name. attackbonus is
@@ -451,6 +444,7 @@ export function exportAdd(gameSystem: 'ADD1E' | 'ADD2E', data: AssembledCharacte
     // folded into notes rather than guessed into spell tags.
     ...formatMemorizedSpellLines(data.spellbook, 'Spell Book'),
   ];
+  notesParts.push(...inventoryNoteLines(equipment));
   const notesXml = notesParts.length > 0 ? leaf('notes', 'string', notesParts.join('\n')) : '';
 
   const inner = [

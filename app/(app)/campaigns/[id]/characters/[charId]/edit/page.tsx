@@ -1,6 +1,7 @@
 import { notFound } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { EditCharacterPage } from '@/components/character/EditCharacterPage';
+import { normalizeInventory } from '@/lib/character/inventory';
 import { parseEditReturn } from '@/lib/characters/edit-return';
 
 interface Props {
@@ -26,7 +27,7 @@ export default async function EditCharacterRoute({ params, searchParams }: Props
     supabase
       .from('characters')
       .select(
-        'id, name, class, race, level, hp, max_hp, notes, game_system, game_data_stats, game_data_combat, game_data_saves, game_data_skills'
+        'id, name, class, race, level, hp, max_hp, notes, game_system, game_data_stats, game_data_combat, game_data_saves, game_data_skills, equipment'
       )
       .eq('id', charId)
       .eq('campaign_id', id)
@@ -61,6 +62,7 @@ export default async function EditCharacterRoute({ params, searchParams }: Props
       initialHp={(character.hp as number | null) ?? 0}
       initialMaxHp={(character.max_hp as number | null) ?? 0}
       initialNotes={(character.notes as string | null) ?? ''}
+      initialInventory={normalizeInventory(character.equipment)}
       initialGameData={{
         game_data_stats: gameDataStats,
         game_data_combat: character.game_data_combat as Record<string, unknown> | null,

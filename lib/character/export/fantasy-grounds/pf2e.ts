@@ -19,6 +19,7 @@
 // visible somewhere regardless. Same fold-into-notes pattern as add.ts/dcc.ts.
 import type { AssembledCharacterData } from '@/lib/types/character';
 import { abilityModifier, characterDocument, group, idList, leaf } from './xml';
+import { inventoryListXml, inventoryNoteLines } from './inventory';
 
 const ABILITIES: { full: string; tag: string }[] = [
   { full: 'Strength', tag: 'strength' },
@@ -124,15 +125,7 @@ export function exportPf2e(data: AssembledCharacterData, equipment: unknown[]): 
     feats.map((f) => leaf('name', 'string', f))
   );
 
-  const inventorylistXml = idList(
-    'inventorylist',
-    equipment.map((raw) => {
-      const r = (raw && typeof raw === 'object' ? raw : { name: String(raw) }) as Record<string, unknown>;
-      const name = (r.name as string) ?? (r.item as string) ?? 'Unknown item';
-      const count = (r.quantity as number) ?? (r.qty as number) ?? (r.count as number) ?? 1;
-      return [leaf('name', 'string', name), leaf('count', 'number', count)].join('');
-    })
-  );
+  const inventorylistXml = inventoryListXml(equipment);
 
   // Sub-tag naming (spellslotsN, not levelN) confirmed via a real DCC export's
   // <powermeta><spellslots1><max>... structure — same CoreRPG-derived convention.
@@ -228,6 +221,7 @@ export function exportPf2e(data: AssembledCharacterData, equipment: unknown[]): 
     ...((data.enemies as string) ? [`Enemies: ${data.enemies}`] : []),
     ...((data.organizations as string) ? [`Organizations: ${data.organizations}`] : []),
   ];
+  notesParts.push(...inventoryNoteLines(equipment));
   const notesXml = notesParts.length > 0 ? leaf('notes', 'string', notesParts.join('\n')) : '';
 
   const inner = [

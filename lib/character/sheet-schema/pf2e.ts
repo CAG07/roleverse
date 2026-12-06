@@ -15,7 +15,7 @@ import type { SystemSheetSchema } from './types';
 //   - Ability score "Partial Boost" checkboxes — a character-BUILDING aid, not
 //     something referenced during play.
 //   - Inventory Bulk/Price/Invested tracking — equipment already has its own
-//     generic (non-schema) `equipment` prop/EquipmentList component; item-level
+//     generic (non-schema) `equipment` prop/InventoryList component; item-level
 //     Bulk belongs there, not duplicated into the schema.
 //   - Character Sketch — an image, no field kind supports that.
 //   - Printed reference text (action-icon legend, proficiency-rank formulas,

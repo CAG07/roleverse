@@ -10,6 +10,7 @@
 // folds into <notes>.
 import type { AssembledCharacterData } from '@/lib/types/character';
 import { characterDocument, group, idList, leaf } from './xml';
+import { inventoryListXml, inventoryNoteLines } from './inventory';
 
 const SPECIAL = ['Strength', 'Perception', 'Endurance', 'Charisma', 'Intelligence', 'Agility', 'Luck'];
 
@@ -55,15 +56,7 @@ export function exportFallout2d20(data: AssembledCharacterData, equipment: unkno
     Object.entries(skills).map(([name, total]) => [leaf('name', 'string', name), leaf('total', 'number', total)].join(''))
   );
 
-  const inventorylistXml = idList(
-    'inventorylist',
-    equipment.map((raw) => {
-      const r = (raw && typeof raw === 'object' ? raw : { name: String(raw) }) as Record<string, unknown>;
-      const name = (r.name as string) ?? (r.item as string) ?? 'Unknown item';
-      const count = (r.quantity as number) ?? (r.qty as number) ?? (r.count as number) ?? 1;
-      return [leaf('name', 'string', name), leaf('count', 'number', count)].join('');
-    })
-  );
+  const inventorylistXml = inventoryListXml(equipment);
 
   const notesParts = [
     ...((data.origin as string) ? [`Origin: ${data.origin}`] : []),
@@ -95,6 +88,7 @@ export function exportFallout2d20(data: AssembledCharacterData, equipment: unkno
     ...((data.companion as string) ? [`Companion: ${data.companion}`] : []),
     ...((data.background as string) ? [`Background: ${data.background}`] : []),
   ];
+  notesParts.push(...inventoryNoteLines(equipment));
   const notesXml = notesParts.length > 0 ? leaf('notes', 'string', notesParts.join('\n')) : '';
 
   const inner = [

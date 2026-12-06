@@ -13,6 +13,7 @@ import { getSheetSchema } from '@/lib/character/sheet-schema';
 import type { AssembledCharacterData } from '@/lib/types/character';
 import type { SheetField } from '@/lib/character/sheet-schema/types';
 import { getGameSystem } from '@/lib/game-systems/registry';
+import { normalizeInventory } from '../inventory';
 
 function fieldLines(field: SheetField, data: Record<string, unknown>): string[] {
   switch (field.kind) {
@@ -68,16 +69,12 @@ function fieldLines(field: SheetField, data: Record<string, unknown>): string[] 
   }
 }
 
+// The inventory keeps the "Equipment:" label so files exported earlier still
+// import (lib/character/import/plain-text.ts reads it back).
 function equipmentLines(equipment: unknown[]): string[] {
-  if (equipment.length === 0) return [];
-  const lines = equipment.map((raw) => {
-    if (typeof raw === 'string') return `  - ${raw}`;
-    const r = (raw ?? {}) as Record<string, unknown>;
-    const name = (r.name as string) ?? (r.item as string) ?? (r.title as string) ?? 'Unknown item';
-    const qty = (r.quantity as number) ?? (r.qty as number) ?? (r.count as number);
-    return `  - ${name}${qty ? ` x${qty}` : ''}`;
-  });
-  return ['Equipment:', ...lines];
+  const items = normalizeInventory(equipment);
+  if (items.length === 0) return [];
+  return ['Equipment:', ...items.map((item) => `  - ${item.name} x${item.quantity}`)];
 }
 
 export function buildPlainTextSheet(

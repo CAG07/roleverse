@@ -10,7 +10,8 @@
 // (Endurance/Hope/Shadow, skills, combat proficiencies, war gear stats) folds
 // into <notes> since this ruleset's real FG shape is entirely unconfirmed.
 import type { AssembledCharacterData } from '@/lib/types/character';
-import { characterDocument, group, idList, leaf } from './xml';
+import { characterDocument, group, leaf } from './xml';
+import { inventoryListXml, inventoryNoteLines } from './inventory';
 
 const ATTRIBUTES: { full: string; tag: string }[] = [
   { full: 'Strength', tag: 'strength' },
@@ -55,15 +56,7 @@ export function exportTor2e(data: AssembledCharacterData, equipment: unknown[]):
         )
       : '';
 
-  const inventorylistXml = idList(
-    'inventorylist',
-    equipment.map((raw) => {
-      const r = (raw && typeof raw === 'object' ? raw : { name: String(raw) }) as Record<string, unknown>;
-      const name = (r.name as string) ?? (r.item as string) ?? 'Unknown item';
-      const count = (r.quantity as number) ?? (r.qty as number) ?? (r.count as number) ?? 1;
-      return [leaf('name', 'string', name), leaf('count', 'number', count)].join('');
-    })
-  );
+  const inventorylistXml = inventoryListXml(equipment);
 
   const notesParts = [
     ...((data.heroicCulture as string) ? [`Heroic Culture: ${data.heroicCulture}`] : []),
@@ -103,6 +96,7 @@ export function exportTor2e(data: AssembledCharacterData, equipment: unknown[]):
     ...(data.treasure != null ? [`Treasure: ${data.treasure}`] : []),
     ...((data.history as string) ? [`History: ${data.history}`] : []),
   ];
+  notesParts.push(...inventoryNoteLines(equipment));
   const notesXml = notesParts.length > 0 ? leaf('notes', 'string', notesParts.join('\n')) : '';
 
   const inner = [

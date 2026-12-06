@@ -19,6 +19,7 @@ import type { ImportPreview } from '@/lib/character/import/diff';
 import type { ParsedCharacterImport } from '@/lib/character/import/types';
 import { ImportReviewModal } from './ImportReviewModal';
 import { HpUpdateContext } from '@/lib/characters/hp-update-context';
+import { InventoryUpdateContext } from '@/lib/characters/inventory-update-context';
 import CharacterSheet from './CharacterSheet';
 import CharacterHeaderBanner from './CharacterHeaderBanner';
 
@@ -331,6 +332,7 @@ export function CharacterDetailPage({
           Character Sheet · {campaignName}
         </p>
         <HpUpdateContext.Provider value={() => router.refresh()}>
+          <InventoryUpdateContext.Provider value={() => router.refresh()}>
           <CharacterSheet
             characterId={character.id}
             gameSystem={character.game_system}
@@ -339,6 +341,7 @@ export function CharacterDetailPage({
             rawGameDataStats={character.game_data_stats ?? {}}
             funnelParty={funnelParty}
           />
+          </InventoryUpdateContext.Provider>
         </HpUpdateContext.Provider>
       </div>
     </div>

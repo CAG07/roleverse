@@ -10,6 +10,37 @@ import { GeneratingIndicator } from '@/components/ui/GeneratingIndicator';
 import SystemFields, { buildCharacterColumns, hydrateSystemFieldsValue } from './SystemFields';
 import type { SystemFieldsValue } from './SystemFields';
 import { editReturnPath, type EditReturn } from '@/lib/characters/edit-return';
+import { cleanItem, sameInventory, type InventoryItem } from '@/lib/character/inventory';
+
+/** An inventory row as typed (numbers stay text until saved). */
+interface InventoryRow {
+  name: string;
+  quantity: string;
+  weight: string;
+  notes: string;
+}
+
+const toRow = (item: InventoryItem): InventoryRow => ({
+  name: item.name,
+  quantity: String(item.quantity),
+  weight: item.weight != null ? String(item.weight) : '',
+  notes: item.notes ?? '',
+});
+
+const emptyRow = (): InventoryRow => ({ name: '', quantity: '1', weight: '', notes: '' });
+
+/** The rows as items; rows with no name are left out. */
+function rowsToItems(rows: InventoryRow[]): InventoryItem[] {
+  return rows.flatMap((row) => {
+    const item = cleanItem({
+      name: row.name,
+      quantity: parseInt(row.quantity, 10) || 1,
+      weight: row.weight.trim() === '' ? undefined : Number(row.weight),
+      notes: row.notes,
+    });
+    return item ? [item] : [];
+  });
+}
 
 export interface EditCharacterGameData {
   game_data_stats: Record<string, unknown> | null;
@@ -32,6 +63,7 @@ interface EditCharacterPageProps {
   initialHp: number;
   initialMaxHp: number;
   initialNotes: string;
+  initialInventory: InventoryItem[];
   initialGameData: EditCharacterGameData;
 }
 
@@ -48,6 +80,7 @@ export function EditCharacterPage({
   initialHp,
   initialMaxHp,
   initialNotes,
+  initialInventory,
   initialGameData,
 }: EditCharacterPageProps) {
   const router = useRouter();
@@ -61,6 +94,9 @@ export function EditCharacterPage({
   const [hp, setHp] = useState(String(initialHp));
   const [maxHp, setMaxHp] = useState(String(initialMaxHp));
   const [notes, setNotes] = useState(initialNotes);
+  const [inventory, setInventory] = useState<InventoryRow[]>(() => initialInventory.map(toRow));
+  const updateRow = (index: number, patch: Partial<InventoryRow>) =>
+    setInventory((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   const [systemFields, setSystemFields] = useState<SystemFieldsValue>(() =>
     hydrateSystemFieldsValue(gameSystem, {
       stats: initialGameData.game_data_stats ?? {},
@@ -177,6 +213,10 @@ export function EditCharacterPage({
       }
 
       const built = buildCharacterColumns(gameSystem, systemFields);
+      // The inventory is written only when changed here, so an item added on the
+      // sheet (in a session, say) while this page was open isn't overwritten.
+      const items = rowsToItems(inventory);
+      const inventoryChanged = !sameInventory(items, initialInventory);
 
       const { error: updateError } = await supabase
         .from('characters')
@@ -188,6 +228,7 @@ export function EditCharacterPage({
           hp: parsedHp,
           max_hp: parsedMaxHp,
           notes: notes.trim() || null,
+          ...(inventoryChanged ? { equipment: items } : {}),
           game_data_stats: { ...((current?.game_data_stats as Record<string, unknown>) ?? {}), ...built.stats },
           game_data_combat: {
             ...((current?.game_data_combat as Record<string, unknown>) ?? {}),
@@ -363,6 +404,71 @@ export function EditCharacterPage({
           </div>
 
           <SystemFields gameSystem={gameSystem} value={systemFields} onChange={setSystemFields} />
+
+          <fieldset className={styles.inventory}>
+            <legend className={styles.formLabel}>Inventory</legend>
+            {inventory.length === 0 ? (
+              <p className={styles.inventoryEmpty}>No items yet.</p>
+            ) : (
+              <div className={styles.inventoryTable}>
+                <span className={styles.inventoryHead}>Item</span>
+                <span className={styles.inventoryHead}>Quantity</span>
+                <span className={styles.inventoryHead}>Weight</span>
+                <span className={styles.inventoryHead}>Notes</span>
+                <span />
+                {inventory.map((row, i) => (
+                  <div key={i} className={styles.inventoryRow}>
+                    <input
+                      className={styles.formInput}
+                      value={row.name}
+                      onChange={(e) => updateRow(i, { name: e.target.value })}
+                      aria-label={`Item ${i + 1} name`}
+                      maxLength={200}
+                    />
+                    <input
+                      className={styles.formInput}
+                      type="number"
+                      min={1}
+                      value={row.quantity}
+                      onChange={(e) => updateRow(i, { quantity: e.target.value })}
+                      aria-label={`Item ${i + 1} quantity`}
+                    />
+                    <input
+                      className={styles.formInput}
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={row.weight}
+                      onChange={(e) => updateRow(i, { weight: e.target.value })}
+                      aria-label={`Item ${i + 1} weight`}
+                    />
+                    <input
+                      className={styles.formInput}
+                      value={row.notes}
+                      onChange={(e) => updateRow(i, { notes: e.target.value })}
+                      aria-label={`Item ${i + 1} notes`}
+                      maxLength={500}
+                    />
+                    <button
+                      type="button"
+                      className={styles.inventoryRemove}
+                      onClick={() => setInventory((rows) => rows.filter((_, j) => j !== i))}
+                      aria-label={`Remove item ${i + 1}`}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <button
+              type="button"
+              className={styles.inventoryAdd}
+              onClick={() => setInventory((rows) => [...rows, emptyRow()])}
+            >
+              + Add item
+            </button>
+          </fieldset>
 
           {error && <p className={styles.errorMsg}>{error}</p>}
 
