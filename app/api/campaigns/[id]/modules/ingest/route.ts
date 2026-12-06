@@ -4,9 +4,9 @@
 // and Rules Arbiter can retrieve it (the Lore Keeper does not do RAG search).
 // Map pages are found and read afterwards through ../maps/route.ts; an
 // uploaded map image has no text and goes straight there.
-// PUT — the one-time upgrade of a file indexed before chunks recorded their
-// place on the page: its text is indexed again (maps untouched), so a room's
-// entry can be read whole. Runs only for a file that needs it (409 otherwise)
+// PUT — the one-time upgrade of a file whose text was read an older way
+// (TEXT_INDEX_VERSION in lib/rag/ingest-campaign-pdf.ts): its text is read
+// again (maps untouched), so room entries are complete and in order. Runs only for a file that needs it (409 otherwise)
 // and doesn't count against the daily indexing limit; the new text replaces
 // the old only once it is all in.
 // DELETE — remove a file's indexed chunks, map chunks included, and its map
@@ -18,7 +18,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import {
   ingestCampaignPdf,
   deleteIndexedPdfChunks,
-  needsOrderedReindex,
+  needsTextReindex,
 } from '@/lib/rag/ingest-campaign-pdf';
 import { deleteMapScan } from '@/lib/rag/map-scans';
 import { deleteMapImages } from '@/lib/rag/map-images';
@@ -101,7 +101,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
   if (fileName instanceof NextResponse) return fileName;
 
   try {
-    if (isImageMapFile(fileName) || !(await needsOrderedReindex(supabase, id, fileName))) {
+    if (isImageMapFile(fileName) || !(await needsTextReindex(supabase, id, fileName))) {
       return NextResponse.json(
         { error: 'This file is already up to date.', upToDate: true },
         { status: 409 }

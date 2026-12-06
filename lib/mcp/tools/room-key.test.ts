@@ -5,6 +5,7 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }));
 
 import {
   dropOverlapCopies,
+  earliestPassages,
   extractKeyedEntry,
   headingOffsets,
   keyNumberOf,
@@ -371,5 +372,15 @@ describe('room key lookup', () => {
     expect(roomKeyPattern('1A', null)).toContain('1a');
     expect(roomKeyPattern('2+', null)).toContain('2\\+');
     expect(extractKeyedEntry('2+. Odd key.', '2+', null)).toBe('2+. Odd key.');
+  });
+});
+
+describe('earliestPassages', () => {
+  const at = (page: number, order: number | null) => ({ place: { file: 'f', page, order, chunk: `c${page}.${order}`, offset: 0 } });
+  it('keeps the passage that comes first in the module', () => {
+    expect(earliestPassages([at(32, 0), at(19, 2), at(19, 1)])).toEqual([at(19, 1)]);
+  });
+  it('keeps every passage on the first page when the order there is unknown', () => {
+    expect(earliestPassages([at(19, null), at(19, 3), at(32, 0)])).toEqual([at(19, null), at(19, 3)]);
   });
 });
