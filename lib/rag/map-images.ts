@@ -55,13 +55,9 @@ export interface MapView {
   legend?: MapView;
 }
 
-function mapImageFolder(userId: string, campaignId: string, fileName: string): string {
-  return `${userId}/map-images/${campaignId}/${fileName}`;
-}
-
-export function mapImagePath(userId: string, campaignId: string, fileName: string, pageNumber: number): string {
-  return `${mapImageFolder(userId, campaignId, fileName)}/page-${pageNumber}.png`;
-}
+// The storage paths live in map-image-path.ts, which the browser can use too.
+import { mapImageFolder, mapImagePath } from './map-image-path';
+export { mapImagePath };
 
 /**
  * Saves (replaces) one map page's image, the PNG it was rendered as: for

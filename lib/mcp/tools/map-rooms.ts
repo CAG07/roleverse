@@ -16,6 +16,7 @@
 import { createClient } from '@/lib/supabase/server';
 import { loadMapView, mapImagePath, type MapBox, type MapPoint, type MapView } from '@/lib/rag/map-images';
 import { ROOM_KEY_VERSION, findRoomKeyText } from './room-key';
+import { addExploredEntry, roomEntry } from '@/lib/maps/explored';
 
 /** Every name the campaign's maps go by (as played and as scanned), for recognising each level's section in the module. */
 export function levelLabelsOf(maps: CampaignMap[]): string[] {
@@ -315,6 +316,8 @@ export async function saveMapPosition(
     .update({ current_map_position: position })
     .eq('id', campaignId);
   if (error) console.warn('[map-rooms] Failed to save the party position:', error.message);
+  // The session's fog-of-war map reveals the rooms on the party's trail.
+  else await addExploredEntry(supabase, campaignId, roomEntry(room));
 }
 
 /**
