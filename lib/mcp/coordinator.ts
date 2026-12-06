@@ -144,8 +144,10 @@ export async function routeMessage(message: string): Promise<AgentRole> {
         return text as AgentRole;
       }
       // Unexpected value — fall through to keyword fallback
-    } catch {
+      console.warn(`[router] Unexpected answer "${text.slice(0, 40)}"; using the keyword fallback`);
+    } catch (err) {
       // API error — fall through to keyword fallback
+      console.warn('[router] Routing call failed; using the keyword fallback:', err instanceof Error ? err.message : err);
     }
   }
 
