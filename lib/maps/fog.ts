@@ -1,13 +1,14 @@
 // lib/maps/fog.ts
 // The fog-of-war map's shapes, worked out from the map scan's rooms (no AI,
 // nothing stored beyond the explored list in lib/maps/explored.ts):
-// - a hole in the fog at each explored room, sized from how far apart the
-//   map's rooms are;
+// - each explored room's own area: the part of the map nearer that room than
+//   any other (up to the halfway line to each neighbour), capped at a size
+//   worked out from how far apart the map's rooms are;
 // - a band between two explored rooms that connect, so the corridors between
 //   them show (a straight band, not the printed path);
 // - a patch of fog kept over each hidden exit (secret door, false door, trap
 //   door) of an explored room until it is found, on the wall the scan gives;
-// - a ring at the party's current room.
+// - the party's current room's area, shown brighter than the rest.
 // Positions are in the page image's pixels.
 
 export const HIDDEN_VIAS = ['secret door', 'false door', 'trap door'] as const;
@@ -100,9 +101,12 @@ export interface FogRoom {
   exits: RoomExit[];
 }
 
-export interface Circle {
+export interface Point {
   x: number;
   y: number;
+}
+
+export interface Circle extends Point {
   r: number;
 }
 
@@ -126,14 +130,23 @@ export interface Box {
   height: number;
 }
 
+/** An explored room's revealed area, as a polygon. */
+export interface RoomArea {
+  roomKey: string;
+  points: Point[];
+}
+
 export interface FogShapes {
-  holes: Circle[];
+  areas: RoomArea[];
   bands: Band[];
   patches: Patch[];
-  ring: Circle | null;
+  /** The party's current room's area on this page, shown brighter; null when elsewhere. */
+  currentArea: RoomArea | null;
   /** The part of the page holding the map's rooms. */
   bounds: Box;
-  /** A room's reveal radius. */
+  /** The median distance between neighbouring rooms. */
+  spacing: number;
+  /** A room's nominal radius (where its walls, and hidden exits, are taken to be). */
   radius: number;
 }
 
@@ -148,6 +161,48 @@ export function roomSpacing(rooms: Pick<FogRoom, 'x' | 'y'>[], fallback: number)
   nearest.sort((a, b) => a - b);
   const median = nearest[Math.floor(nearest.length / 2)];
   return median > 0 ? median : fallback;
+}
+
+/** Sides of the polygon a room's area starts from (its cap). */
+const AREA_SIDES = 32;
+
+/** The polygon cut down to the side of the line halfway between a and b that a is on. */
+function keepNearer(polygon: Point[], a: Point, b: Point): Point[] {
+  const mx = (a.x + b.x) / 2;
+  const my = (a.y + b.y) / 2;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const side = (p: Point) => (p.x - mx) * dx + (p.y - my) * dy;
+  const out: Point[] = [];
+  for (let i = 0; i < polygon.length; i++) {
+    const p = polygon[i];
+    const q = polygon[(i + 1) % polygon.length];
+    const sp = side(p);
+    const sq = side(q);
+    if (sp <= 0) out.push(p);
+    if ((sp < 0 && sq > 0) || (sp > 0 && sq < 0)) {
+      const t = sp / (sp - sq);
+      out.push({ x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t });
+    }
+  }
+  return out;
+}
+
+/**
+ * A room's area: the part of the map nearer this room than any other room
+ * (each neighbour's halfway line bounds it), within a circle of radius cap.
+ */
+export function roomArea(room: Point, rooms: Point[], cap: number): Point[] {
+  let polygon: Point[] = Array.from({ length: AREA_SIDES }, (_, i) => {
+    const angle = (i / AREA_SIDES) * Math.PI * 2;
+    return { x: room.x + Math.cos(angle) * cap, y: room.y + Math.sin(angle) * cap };
+  });
+  for (const other of rooms) {
+    if (other.x === room.x && other.y === room.y) continue;
+    polygon = keepNearer(polygon, room, other);
+    if (polygon.length === 0) break;
+  }
+  return polygon;
 }
 
 /**
@@ -168,9 +223,9 @@ export function fogShapes(
   const { explored, isFound, current, width, height } = options;
   const spacing = roomSpacing(rooms, Math.max(width, height) * 0.05);
   const radius = spacing * 0.6;
-  const byKey = new Map(rooms.map((r) => [norm(r.key), r]));
-  const isOpen = (r: FogRoom) =>
-    explored.has(norm(r.key)) || (current !== null && norm(r.key) === norm(current));
+  const cap = spacing * 1.2;
+  const isCurrent = (r: FogRoom) => current !== null && norm(r.key) === norm(current);
+  const isOpen = (r: FogRoom) => explored.has(norm(r.key)) || isCurrent(r);
   const open = rooms.filter(isOpen);
 
   // Two rooms show as linked when an exit of either joins them that isn't
@@ -200,7 +255,7 @@ export function fogShapes(
     for (let j = i + 1; j < open.length; j++) {
       const [a, b] = [open[i], open[j]];
       if (joins(a, b) || joins(b, a))
-        bands.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y, width: spacing * 0.35 });
+        bands.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y, width: spacing * 0.5 });
     }
   }
 
@@ -219,6 +274,8 @@ export function fogShapes(
     }
   }
 
+  const areas: RoomArea[] = open.map((r) => ({ roomKey: r.key, points: roomArea(r, rooms, cap) }));
+
   const margin = spacing * 1.5;
   const xs = rooms.map((r) => r.x);
   const ys = rooms.map((r) => r.y);
@@ -226,26 +283,50 @@ export function fogShapes(
   const y0 = Math.max(0, Math.min(...ys) - margin);
   const x1 = Math.min(width, Math.max(...xs) + margin);
   const y1 = Math.min(height, Math.max(...ys) + margin);
-  const currentRoom = current ? byKey.get(norm(current)) : undefined;
 
   return {
-    holes: open.map((r) => ({ x: r.x, y: r.y, r: radius })),
+    areas,
     bands,
     patches,
-    ring: currentRoom ? { x: currentRoom.x, y: currentRoom.y, r: radius * 0.9 } : null,
+    currentArea: areas.find((a) => current !== null && norm(a.roomKey) === norm(current)) ?? null,
     bounds:
       rooms.length > 0
         ? { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
         : { x: 0, y: 0, width, height },
+    spacing,
     radius,
   };
 }
 
-/** A view of `size` around a point, kept inside `bounds` where it fits. */
-export function viewAround(point: { x: number; y: number }, size: number, bounds: Box): Box {
-  const width = Math.min(size, bounds.width);
-  const height = Math.min(size, bounds.height);
-  const x = Math.min(Math.max(point.x - width / 2, bounds.x), bounds.x + bounds.width - width);
-  const y = Math.min(Math.max(point.y - height / 2, bounds.y), bounds.y + bounds.height - height);
+/**
+ * The box around everything revealed, with a margin, at least minSize on
+ * each side and kept inside the map's bounds where it fits. The whole map's
+ * bounds when nothing is revealed.
+ */
+export function revealedBounds(shapes: FogShapes, minSize: number): Box {
+  const points = [
+    ...shapes.areas.flatMap((a) => a.points),
+    ...shapes.bands.flatMap((b) => [
+      { x: b.x1, y: b.y1 },
+      { x: b.x2, y: b.y2 },
+    ]),
+  ];
+  if (points.length === 0) return shapes.bounds;
+  const margin = shapes.spacing * 0.25;
+  const fit = (lo: number, hi: number, start: number, length: number): [number, number] => {
+    let a = lo - margin;
+    let b = hi + margin;
+    const grow = Math.max(0, minSize - (b - a)) / 2;
+    a -= grow;
+    b += grow;
+    const size = Math.min(b - a, length);
+    const from = Math.min(Math.max(a, start), start + length - size);
+    return [from, size];
+  };
+  const xs = points.map((p) => p.x);
+  const ys = points.map((p) => p.y);
+  const { bounds } = shapes;
+  const [x, width] = fit(Math.min(...xs), Math.max(...xs), bounds.x, bounds.width);
+  const [y, height] = fit(Math.min(...ys), Math.max(...ys), bounds.y, bounds.height);
   return { x, y, width, height };
 }

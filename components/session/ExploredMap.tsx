@@ -2,7 +2,8 @@
 
 // The session's fog-of-war player map: the module's own map page, with only
 // the rooms the party has explored (campaigns.explored_rooms) and the
-// corridors between them revealed, and a ring on the party's room. Hidden
+// corridors between them revealed under a dim shroud, and the party's own
+// room left bright. Explored areas stay revealed for good. Hidden
 // exits (secret, false and trap doors) of explored rooms stay under a patch of
 // fog until the party walks through them or the player marks one found. A
 // mini map sits in the right bar; selecting it opens the full map, with a tab
@@ -21,6 +22,8 @@ import {
   foundEntry,
   foundExitSet,
   roomId,
+  seenEntry,
+  withEntry,
   type ExploredRoom,
 } from '@/lib/maps/explored';
 import {
@@ -28,7 +31,7 @@ import {
   hiddenExitsOf,
   normKey,
   parseExits,
-  viewAround,
+  revealedBounds,
   type FogRoom,
   type Patch,
 } from '@/lib/maps/fog';
@@ -128,12 +131,18 @@ async function loadExploredMap(campaignId: string): Promise<Loaded | null> {
       });
     }
   }
-  return {
-    userId: auth.user.id,
-    pages,
-    explored: exploredList(campaign?.explored_rooms),
-    position: play.position,
-  };
+  let explored = exploredList(campaign?.explored_rooms);
+  // A party already in a room the trail doesn't hold (it was there before the
+  // trail was kept, say) has that room added once, as a position seen; it never
+  // counts as walking through a door.
+  const position = play.position;
+  const here = position && !position.beside ? pageOfPosition(pages, position) : undefined;
+  if (here && position && !exploredRoomSet(explored).has(roomId(roomOf(here, position.roomKey)))) {
+    const entry = seenEntry(roomOf(here, position.roomKey));
+    await addExploredEntry(supabase, campaignId, entry);
+    explored = withEntry(explored, entry);
+  }
+  return { userId: auth.user.id, pages, explored, position };
 }
 
 function roomOf(page: MapPage, roomKey: string): ExploredRoom {
@@ -212,8 +221,14 @@ interface FogViewProps {
   onPatch?: (patch: Patch) => void;
 }
 
+/** An SVG polygon's points attribute. */
+const polygonPoints = (points: { x: number; y: number }[]) =>
+  points.map((p) => `${p.x},${p.y}`).join(' ');
+
 function FogView({ page, image, explored, position, mini = false, onPatch }: FogViewProps) {
-  const maskId = useId();
+  const fogMaskId = useId();
+  const shroudMaskId = useId();
+  const blurId = useId();
   const rooms: FogRoom[] = page.rooms.map((r) => ({
     key: r.key,
     x: r.x * image.width,
@@ -235,11 +250,43 @@ function FogView({ page, image, explored, position, mini = false, onPatch }: Fog
     width: image.width,
     height: image.height,
   });
-  const focus = shapes.ring ?? shapes.holes.at(-1);
-  const view = mini && focus ? viewAround(focus, shapes.radius * 9, shapes.bounds) : shapes.bounds;
+  // The mini map frames everything explored on the page; the full map shows the whole map.
+  const view = mini ? revealedBounds(shapes, shapes.spacing * 6) : shapes.bounds;
+  const page0 = { x: 0, y: 0, width: image.width, height: image.height };
+  // The masks reach past the page, so their softened edges don't thin the fog at its border.
+  const edge = shapes.spacing;
+  const beyond = {
+    x: -edge,
+    y: -edge,
+    width: image.width + edge * 2,
+    height: image.height + edge * 2,
+  };
 
-  // The fog covers the whole page, so nothing outside the map's rooms shows
-  // when the view is wider or taller than the map.
+  const revealed = (fill: string) => (
+    <>
+      {shapes.bands.map((b, i) => (
+        <line
+          key={`b${i}`}
+          x1={b.x1}
+          y1={b.y1}
+          x2={b.x2}
+          y2={b.y2}
+          stroke={fill}
+          strokeWidth={b.width}
+          strokeLinecap="round"
+        />
+      ))}
+      {shapes.areas.map((a, i) => (
+        <polygon key={`a${i}`} points={polygonPoints(a.points)} fill={fill} />
+      ))}
+    </>
+  );
+
+  // Three layers, as in a strategy game's fog of war: solid fog over what the
+  // party hasn't explored (and over hidden exits not yet found), a dim shroud
+  // over what it has, and the party's own room left bright. Both masks are
+  // softened at the edges. The fog covers the whole page, so nothing outside
+  // the map's rooms shows when the view is wider or taller than the map.
   return (
     <svg
       className={mini ? styles.miniSvg : styles.fullSvg}
@@ -248,60 +295,31 @@ function FogView({ page, image, explored, position, mini = false, onPatch }: Fog
       aria-label={`Explored map of ${page.label}`}
     >
       <defs>
-        <mask
-          id={maskId}
-          maskUnits="userSpaceOnUse"
-          x={0}
-          y={0}
-          width={image.width}
-          height={image.height}
-        >
-          <rect x={0} y={0} width={image.width} height={image.height} fill="white" />
-          {shapes.bands.map((b, i) => (
-            <line
-              key={`b${i}`}
-              x1={b.x1}
-              y1={b.y1}
-              x2={b.x2}
-              y2={b.y2}
-              stroke="black"
-              strokeWidth={b.width}
-              strokeLinecap="round"
-            />
-          ))}
-          {shapes.holes.map((h, i) => (
-            <circle key={`h${i}`} cx={h.x} cy={h.y} r={h.r} fill="black" />
-          ))}
-          {shapes.patches.map((p, i) => (
-            <circle key={`p${i}`} cx={p.x} cy={p.y} r={p.r} fill="white" />
-          ))}
+        <filter id={blurId} filterUnits="userSpaceOnUse" {...beyond}>
+          <feGaussianBlur stdDeviation={shapes.spacing * 0.06} />
+        </filter>
+        <mask id={fogMaskId} maskUnits="userSpaceOnUse" {...beyond}>
+          <g filter={`url(#${blurId})`}>
+            <rect {...beyond} fill="white" />
+            {revealed('black')}
+            {shapes.patches.map((p, i) => (
+              <circle key={`p${i}`} cx={p.x} cy={p.y} r={p.r} fill="white" />
+            ))}
+          </g>
+        </mask>
+        <mask id={shroudMaskId} maskUnits="userSpaceOnUse" {...beyond}>
+          <g filter={`url(#${blurId})`}>
+            <rect {...beyond} fill="black" />
+            {revealed('white')}
+            {shapes.currentArea && (
+              <polygon points={polygonPoints(shapes.currentArea.points)} fill="black" />
+            )}
+          </g>
         </mask>
       </defs>
-      <image
-        href={image.url}
-        x={0}
-        y={0}
-        width={image.width}
-        height={image.height}
-        preserveAspectRatio="none"
-      />
-      <rect
-        className={styles.fog}
-        x={0}
-        y={0}
-        width={image.width}
-        height={image.height}
-        mask={`url(#${maskId})`}
-      />
-      {shapes.ring && (
-        <circle
-          className={styles.ring}
-          cx={shapes.ring.x}
-          cy={shapes.ring.y}
-          r={shapes.ring.r}
-          strokeWidth={shapes.radius * 0.08}
-        />
-      )}
+      <image href={image.url} {...page0} preserveAspectRatio="none" />
+      <rect className={styles.shroud} {...page0} mask={`url(#${shroudMaskId})`} />
+      <rect className={styles.fog} {...page0} mask={`url(#${fogMaskId})`} />
       {onPatch &&
         shapes.patches.map((p, i) => (
           <circle
@@ -485,8 +503,8 @@ export default function ExploredMap({ campaignId, refreshKey }: ExploredMapProps
               </div>
             ) : (
               <p className={styles.hint}>
-                Explored rooms are shown. Fogged patches hide features the party hasn&apos;t found;
-                select one to mark it found.
+                Explored areas stay revealed; the party&apos;s room is the bright one. Fogged
+                patches hide features the party hasn&apos;t found; select one to mark it found.
               </p>
             )}
           </div>

@@ -11,7 +11,16 @@ import {
   withEntry,
   type ExploredRoom,
 } from './explored';
-import { fogShapes, hiddenExitsOf, normKey, parseExits, viewAround, type FogRoom } from './fog';
+import {
+  fogShapes,
+  hiddenExitsOf,
+  normKey,
+  parseExits,
+  revealedBounds,
+  roomArea,
+  type FogRoom,
+  type Point,
+} from './fog';
 
 const ROOM_12 =
   '## Entrance Level (EL) — Room 12\n\nA hexagonal room.\nExits: east, door to room 11; west, secret door to room 13';
@@ -85,7 +94,9 @@ describe('explored trail', () => {
     const list = [roomEntry(at('3', 'Level 1'))];
     expect(exploredRoomSet(list).has(roomId(at('3', 'Level 1')))).toBe(true);
     expect(exploredRoomSet(list).has(roomId(at('3', 'Level 2')))).toBe(false);
-    expect(foundExitSet([roomEntry(at('12')), roomEntry(at('13', 'Level 2'))], hidden).size).toBe(0);
+    expect(foundExitSet([roomEntry(at('12')), roomEntry(at('13', 'Level 2'))], hidden).size).toBe(
+      0
+    );
   });
 
   it('drops repeat visits first, then the oldest rooms, and never a found mark', () => {
@@ -112,12 +123,36 @@ describe('fogShapes', () => {
     { key: '13', x: 300, y: 100, connectsTo: ['12'], exits: [] },
   ];
   const base = { isFound: () => false, current: null, width: 1000, height: 800 };
+  const inside = (points: Point[], p: Point) => {
+    let hit = false;
+    for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+      const [a, b] = [points[i], points[j]];
+      if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x)
+        hit = !hit;
+    }
+    return hit;
+  };
 
-  it('opens explored rooms and the corridor between connected ones', () => {
+  it('reveals explored rooms and the corridor between connected ones', () => {
     const shapes = fogShapes(rooms, { ...base, explored: new Set(['11', '12']) });
-    expect(shapes.holes).toHaveLength(2);
-    expect(shapes.bands).toEqual([{ x1: 100, y1: 100, x2: 200, y2: 100, width: 35 }]);
-    expect(shapes.radius).toBe(60);
+    expect(shapes.areas.map((a) => a.roomKey)).toEqual(['11', '12']);
+    expect(shapes.bands).toEqual([{ x1: 100, y1: 100, x2: 200, y2: 100, width: 50 }]);
+    expect(shapes.spacing).toBe(100);
+  });
+
+  it("reveals a room's own area, never past the halfway line to a neighbour", () => {
+    const shapes = fogShapes(rooms, { ...base, explored: new Set(['12']) });
+    const area = shapes.areas[0].points;
+    expect(inside(area, { x: 200, y: 100 })).toBe(true);
+    expect(inside(area, { x: 240, y: 150 })).toBe(true);
+    expect(inside(area, { x: 100, y: 100 })).toBe(false);
+    expect(inside(area, { x: 300, y: 100 })).toBe(false);
+    expect(Math.max(...area.map((p) => p.x))).toBeCloseTo(250);
+  });
+
+  it('caps a room with no near neighbour', () => {
+    const area = roomArea({ x: 0, y: 0 }, [{ x: 0, y: 0 }], 50);
+    expect(Math.max(...area.map((p) => Math.hypot(p.x, p.y)))).toBeCloseTo(50);
   });
 
   it('keeps fog over an unfound secret door, and no corridor through it', () => {
@@ -134,18 +169,22 @@ describe('fogShapes', () => {
     expect(found.bands.some((b) => b.x1 === 200 && b.x2 === 300)).toBe(true);
   });
 
-  it('rings the current room, which counts as explored', () => {
-    const shapes = fogShapes(rooms, { ...base, explored: new Set(), current: '11' });
-    expect(shapes.ring).toEqual({ x: 100, y: 100, r: 54 });
-    expect(shapes.holes).toHaveLength(1);
+  it("gives the current room's area separately, and counts it as explored", () => {
+    const shapes = fogShapes(rooms, { ...base, explored: new Set(['12']), current: '11' });
+    expect(shapes.areas).toHaveLength(2);
+    expect(shapes.currentArea?.roomKey).toBe('11');
+    expect(fogShapes(rooms, { ...base, explored: new Set(['12']) }).currentArea).toBeNull();
   });
 
-  it('keeps a view inside the map', () => {
-    expect(viewAround({ x: 10, y: 10 }, 100, { x: 0, y: 0, width: 400, height: 300 })).toEqual({
-      x: 0,
-      y: 0,
-      width: 100,
-      height: 100,
-    });
+  it('frames everything revealed, at least the minimum size, inside the map', () => {
+    const shapes = fogShapes(rooms, { ...base, explored: new Set(['11', '12']) });
+    const box = revealedBounds(shapes, 600);
+    expect(box.x).toBeLessThanOrEqual(50);
+    expect(box.x + box.width).toBeGreaterThanOrEqual(250);
+    expect(box.width).toBe(Math.min(600, shapes.bounds.width));
+    expect(box.x).toBeGreaterThanOrEqual(shapes.bounds.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(shapes.bounds.x + shapes.bounds.width);
+    const none = fogShapes(rooms, { ...base, explored: new Set() });
+    expect(revealedBounds(none, 600)).toEqual(none.bounds);
   });
 });
