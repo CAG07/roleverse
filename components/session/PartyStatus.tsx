@@ -10,7 +10,12 @@
 
 import { useState, type DragEvent, type KeyboardEvent } from 'react';
 import { GripVertical } from 'lucide-react';
-import { RANK_SIZE, swapPlaces, type MarchingOrder, type SlotPosition } from '@/lib/characters/marching-order';
+import {
+  RANK_SIZE,
+  swapPlaces,
+  type MarchingOrder,
+  type SlotPosition,
+} from '@/lib/characters/marching-order';
 import { initialsOf } from '@/lib/characters/initials';
 import styles from './PartyStatus.module.css';
 
@@ -84,8 +89,12 @@ export default function PartyStatus({
     else setPicked(position);
   };
 
-  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>, position: SlotPosition, memberId: string | null) => {
-    if (e.target !== e.currentTarget) return; // the move handle handles its own keys
+  // Keys on an empty place (a filled box's buttons handle their own).
+  const handleKeyDown = (
+    e: KeyboardEvent<HTMLDivElement>,
+    position: SlotPosition,
+    memberId: string | null
+  ) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       handleSelect(position, memberId);
@@ -158,13 +167,12 @@ export default function PartyStatus({
                   }
 
                   return (
+                    // A plain container: the box's two controls (open the sheet,
+                    // move handle) are sibling buttons, so neither is hidden
+                    // inside the other from assistive technology.
                     <div
                       key={p}
                       className={classNames}
-                      role="button"
-                      tabIndex={0}
-                      aria-pressed={member.id === selectedId}
-                      aria-label={`${member.characterName}, ${member.characterClass}, ${member.maxHp > 0 ? `${member.currentHp} of ${member.maxHp} HP` : 'HP not set'}, ${rankLabel(r, ranks.length)} rank. ${picked ? 'Select to move here.' : 'Select to open their sheet.'}`}
                       draggable
                       onDragStart={(e) => {
                         e.dataTransfer.effectAllowed = 'move';
@@ -175,43 +183,48 @@ export default function PartyStatus({
                         setPicked(null);
                         setDropTarget(null);
                       }}
-                      onClick={() => handleSelect(position, member.id)}
-                      onKeyDown={(e) => handleKeyDown(e, position, member.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') setPicked(null);
+                      }}
                       {...dropHandlers(position)}
                     >
-                      <div className={styles.avatarCircle}>
-                        {member.avatarUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element -- a user upload from Supabase Storage
-                          <img className={styles.avatarImage} src={member.avatarUrl} alt="" />
-                        ) : (
-                          initialsOf(member.characterName)
-                        )}
-                      </div>
-                      <div className={styles.memberText}>
-                        <div className={styles.memberTop}>
-                          <span className={`${styles.statusDot} ${statusDotClass[member.status]}`} />
-                          <span className={styles.memberName}>{member.characterName}</span>
+                      <button
+                        type="button"
+                        className={styles.openButton}
+                        aria-pressed={member.id === selectedId}
+                        aria-label={`${member.characterName}, ${member.characterClass}, ${member.maxHp > 0 ? `${member.currentHp} of ${member.maxHp} HP` : 'HP not set'}, ${rankLabel(r, ranks.length)} rank. ${picked ? 'Select to move here.' : 'Select to open their sheet.'}`}
+                        onClick={() => handleSelect(position, member.id)}
+                      >
+                        <div className={styles.avatarCircle}>
+                          {member.avatarUrl ? (
+                            // eslint-disable-next-line @next/next/no-img-element -- a user upload from Supabase Storage
+                            <img className={styles.avatarImage} src={member.avatarUrl} alt="" />
+                          ) : (
+                            initialsOf(member.characterName)
+                          )}
                         </div>
-                        <div className={styles.memberBottom}>
-                          <span className={styles.memberClass}>{member.characterClass}</span>
-                          <span className={styles.memberHp}>
-                            {member.maxHp > 0 ? `${member.currentHp}/${member.maxHp}` : '—/—'}
-                          </span>
+                        <div className={styles.memberText}>
+                          <div className={styles.memberTop}>
+                            <span
+                              className={`${styles.statusDot} ${statusDotClass[member.status]}`}
+                            />
+                            <span className={styles.memberName}>{member.characterName}</span>
+                          </div>
+                          <div className={styles.memberBottom}>
+                            <span className={styles.memberClass}>{member.characterClass}</span>
+                            <span className={styles.memberHp}>
+                              {member.maxHp > 0 ? `${member.currentHp}/${member.maxHp}` : '—/—'}
+                            </span>
+                          </div>
                         </div>
-                      </div>
+                      </button>
                       <button
                         type="button"
                         className={styles.moveHandle}
                         aria-pressed={samePlace(picked, position)}
                         aria-label={`Move ${member.characterName} in the marching order`}
                         title="Move in the marching order"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handlePick(position);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Escape') setPicked(null);
-                        }}
+                        onClick={() => handlePick(position)}
                       >
                         <GripVertical size={12} />
                       </button>

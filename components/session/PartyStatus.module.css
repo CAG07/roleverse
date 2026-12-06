@@ -69,9 +69,29 @@
   user-select: none;
   touch-action: manipulation;
 }
-.memberBox:hover {
+/* Hover only on a box that isn't open or picked up, so those keep their gold. */
+.memberBox:hover:not(.selected):not(.picked) {
   border-color: var(--crimson-dim);
   background: var(--void-surface);
+}
+/* The part of a box that opens the sheet (portrait and text). */
+.openButton {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.openButton:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 1px;
 }
 /* The character whose sheet is open. */
 .selected {
@@ -130,7 +150,6 @@
 .emptyPlace {
   border-style: dashed;
 }
-.memberBox:focus-visible,
 .emptyPlace:focus-visible {
   outline: 2px solid var(--gold);
   outline-offset: 1px;
