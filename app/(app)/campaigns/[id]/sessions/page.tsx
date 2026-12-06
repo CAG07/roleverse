@@ -34,12 +34,20 @@ export default async function SessionsListPage({ params }: Props) {
     .order('started_at', { ascending: false });
 
   const rows = sessions ?? [];
+  const sessionRunning = rows.some((session) => !session.ended_at);
 
   return (
     <div className={styles.root}>
-      <Link href={`/campaigns/${id}`} className={styles.backLink}>
-        ← {campaign.name as string}
-      </Link>
+      <div className={styles.topLinks}>
+        <Link href={`/campaigns/${id}`} className={styles.backLink}>
+          ← {campaign.name as string}
+        </Link>
+        {sessionRunning && (
+          <Link href={`/campaigns/${id}/session`} className={styles.returnLink}>
+            Return to Session →
+          </Link>
+        )}
+      </div>
 
       <div className={styles.header}>
         <h1 className={styles.title}>Session History</h1>

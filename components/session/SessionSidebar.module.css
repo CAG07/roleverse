@@ -52,22 +52,7 @@
   color: var(--gold);
 }
 
-/* Text size selector */
-.fontSizeRow {
-  display: flex;
-  flex-direction: column;
-  gap: 0.375rem;
-  padding: 0.5rem 0.875rem;
-  border-bottom: 1px solid var(--void-border);
-}
-.fontSizeLabel {
-  font-family: var(--font-heading);
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--ivory-muted);
-}
+/* Text size selector (inside its collapsible section) */
 .fontSizeOptions {
   display: flex;
   flex-wrap: wrap;

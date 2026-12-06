@@ -72,8 +72,7 @@ export default function SessionSidebar({
           ◆ Session History
         </Link>
 
-        <div className={styles.fontSizeRow}>
-          <span className={styles.fontSizeLabel}>Text Size</span>
+        <CollapsibleSection title="Text Size" defaultOpen={false}>
           <div className={styles.fontSizeOptions}>
             {FONT_SIZE_OPTIONS.map((px) => (
               <button
@@ -88,7 +87,7 @@ export default function SessionSidebar({
               </button>
             ))}
           </div>
-        </div>
+        </CollapsibleSection>
 
         {isDM && (
           <CollapsibleSection title="Settings" defaultOpen={false}>
