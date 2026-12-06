@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { X } from 'lucide-react';
 import CharacterSheet from './CharacterSheet';
 import CharacterHeaderBanner from './CharacterHeaderBanner';
@@ -22,6 +23,11 @@ interface CharacterSheetModalProps {
   equipment?: unknown[];
   rawGameDataStats?: Record<string, unknown>;
   funnelParty?: DCCFunnelMember[];
+  /** The character's portrait, shown and editable in the header (as on the campaign's character page). */
+  avatarUrl?: string | null;
+  onAvatarChange?: (url: string | null) => void;
+  /** Where "Edit sheet" goes (the campaign's character edit page). */
+  editHref?: string;
 }
 
 export default function CharacterSheetModal({
@@ -33,6 +39,9 @@ export default function CharacterSheetModal({
   equipment,
   rawGameDataStats,
   funnelParty,
+  avatarUrl,
+  onAvatarChange,
+  editHref,
 }: CharacterSheetModalProps) {
   if (!open) return null;
 
@@ -66,12 +75,20 @@ export default function CharacterSheetModal({
         </button>
 
         <div className={styles.scrollArea}>
+          {editHref && (
+            <div className={styles.toolbar}>
+              <Link href={editHref} className={styles.editLink}>
+                Edit sheet
+              </Link>
+            </div>
+          )}
           <CharacterHeaderBanner
             name={(characterData.name as string) ?? 'Unknown'}
             gameSystem={gameSystem}
             metaParts={metaParts}
             hp={characterData.hp as number | undefined}
             maxHp={characterData.maxHp as number | undefined}
+            portrait={{ characterId, avatarUrl, onChange: onAvatarChange, editable: true }}
           />
           <CharacterSheet
             characterId={characterId}

@@ -96,3 +96,23 @@
   overflow-y: auto;
   padding-right: 0.25rem;
 }
+
+/* "Edit sheet" above the header, clear of the close button. */
+.toolbar {
+  display: flex;
+  justify-content: flex-start;
+  margin-bottom: 0.5rem;
+}
+.editLink {
+  padding: 0.25rem 0.625rem;
+  border: var(--rule-thin);
+  font-family: var(--font-heading);
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--gold);
+  text-decoration: none;
+}
+.editLink:hover {
+  border-color: var(--gold-dim);
+}

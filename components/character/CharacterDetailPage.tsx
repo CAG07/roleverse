@@ -74,6 +74,7 @@ export interface CharacterDetail {
   game_data_custom: unknown[] | null;
   equipment: unknown[] | null;
   spells: unknown[] | null;
+  avatar_url?: string | null;
   updated_at: string;
 }
 
@@ -98,6 +99,15 @@ export function CharacterDetailPage({
   backLabel,
 }: CharacterDetailPageProps) {
   const router = useRouter();
+  // The portrait as last saved here, so a second change before the refresh
+  // lands replaces (and removes) the right image. Follows the server's value
+  // when it changes (set during render, not in an effect).
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(character.avatar_url ?? null);
+  const [serverAvatarUrl, setServerAvatarUrl] = useState<string | null>(character.avatar_url ?? null);
+  if (serverAvatarUrl !== (character.avatar_url ?? null)) {
+    setServerAvatarUrl(character.avatar_url ?? null);
+    setAvatarUrl(character.avatar_url ?? null);
+  }
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -230,6 +240,15 @@ export function CharacterDetailPage({
         metaParts={metaParts}
         hp={character.hp}
         maxHp={character.max_hp}
+        portrait={{
+          characterId: character.id,
+          avatarUrl,
+          onChange: (url) => {
+            setAvatarUrl(url);
+            router.refresh();
+          },
+          editable: true,
+        }}
       />
 
       <div className={styles.actionsSection}>

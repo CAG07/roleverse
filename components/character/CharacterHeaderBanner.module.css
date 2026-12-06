@@ -149,3 +149,23 @@
     border-color: #333;
   }
 }
+
+/* Portrait circle beside the name block. */
+.headerRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 1.25rem;
+}
+.headerMain {
+  flex: 1;
+  min-width: 0;
+}
+@media (max-width: 480px) {
+  .headerRow {
+    flex-direction: column;
+    align-items: center;
+  }
+  .headerMain {
+    width: 100%;
+  }
+}
