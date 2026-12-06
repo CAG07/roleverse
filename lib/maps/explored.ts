@@ -4,11 +4,14 @@
 // map's own label, so two maps printed on one page stay apart.
 //   room|<file>|<page>|<map>|<room key>     a move the Game Master recorded
 //   seen|<file>|<page>|<map>|<room key>     a position the player set by hand
+//   mark|<file>|<page>|<map>|<room key>     a room the player marked explored on the map
 //   found|<file>|<page>|<map>|<room key>|<wall>|<exit>  a hidden exit marked found
 // The room and seen entries form the party's trail, in order. Two Game
 // Master moves next to each other in it are a walk from one room to the
 // next: going through a secret door between them marks that door found. A
-// position set by hand (a correction, say) never counts as a walk.
+// position set by hand (a correction, say) never counts as a walk. A room
+// marked explored is not part of the trail (the party didn't move), so the
+// player can unmark it again; a room on the trail stays explored for good.
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { normKey, type HiddenExit } from './fog';
@@ -41,6 +44,11 @@ export function seenEntry(room: ExploredRoom): string {
   return `seen|${roomId(room)}`;
 }
 
+/** A room the player marked explored on the map, without moving the party. */
+export function markEntry(room: ExploredRoom): string {
+  return `mark|${roomId(room)}`;
+}
+
 export function foundEntry(
   room: ExploredRoom,
   exit: Pick<HiddenExit, 'direction' | 'via'>
@@ -53,10 +61,11 @@ interface TrailStep extends ExploredRoom {
   id: string;
 }
 
-function parseTrail(entry: string): TrailStep | null {
+/** A room, seen or mark entry's room. */
+function parseRoomEntry(entry: string): (ExploredRoom & { kind: string; id: string }) | null {
   const parts = entry.split('|');
   const kind = parts[0];
-  if ((kind !== 'room' && kind !== 'seen') || parts.length < 5) return null;
+  if ((kind !== 'room' && kind !== 'seen' && kind !== 'mark') || parts.length < 5) return null;
   const roomKey = parts[parts.length - 1];
   const mapLabel = parts[parts.length - 2];
   const pageNumber = Number(parts[parts.length - 3]);
@@ -64,6 +73,13 @@ function parseTrail(entry: string): TrailStep | null {
   if (!Number.isFinite(pageNumber)) return null;
   const room = { fileName, pageNumber, mapLabel, roomKey };
   return { ...room, kind, id: roomId(room) };
+}
+
+function parseTrail(entry: string): TrailStep | null {
+  const step = parseRoomEntry(entry);
+  return step && (step.kind === 'room' || step.kind === 'seen')
+    ? { ...step, kind: step.kind }
+    : null;
 }
 
 const isTrail = (entry: string) => entry.startsWith('room|') || entry.startsWith('seen|');
@@ -111,9 +127,19 @@ export function withEntry(list: string[], entry: string): string[] {
   return trimmed([...list, entry]);
 }
 
-/** The explored rooms' ids (roomId), from the whole trail. */
+/** The explored rooms' ids (roomId): the whole trail and the rooms marked explored. */
 export function exploredRoomSet(list: string[]): Set<string> {
-  return new Set(list.map(parseTrail).flatMap((s) => (s ? [s.id] : [])));
+  return new Set(list.map(parseRoomEntry).flatMap((s) => (s ? [s.id] : [])));
+}
+
+/** The rooms (roomId) only marked explored, not on the trail: the ones the player may unmark. */
+export function markedOnlySet(list: string[]): Set<string> {
+  const trail = new Set(list.map(parseTrail).flatMap((s) => (s ? [s.id] : [])));
+  return new Set(
+    list
+      .map(parseRoomEntry)
+      .flatMap((s) => (s && s.kind === 'mark' && !trail.has(s.id) ? [s.id] : []))
+  );
 }
 
 /**
@@ -152,35 +178,64 @@ function asList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((e): e is string => typeof e === 'string') : [];
 }
 
+/** The list without a room's mark (only the mark: trail entries and found marks stay). */
+export function withoutMark(list: string[], room: ExploredRoom): string[] {
+  const mark = markEntry(room);
+  return list.includes(mark) ? list.filter((e) => e !== mark) : list;
+}
+
 /**
- * Adds an entry to a campaign's list (read, add, write). Best effort: a lost
- * write in a race only leaves one room fogged or one mark to make again.
- * Works with the server or the browser client; RLS limits it to the
- * campaign's owner.
+ * Changes a campaign's list (read, change, write); true when saved or nothing
+ * needed changing. Best effort: a lost write in a race only leaves one room
+ * fogged or one mark to make again. Works with the server or the browser
+ * client; RLS limits it to the campaign's owner.
  */
-export async function addExploredEntry(
+async function editExploredList(
   supabase: SupabaseClient,
   campaignId: string,
-  entry: string
-): Promise<void> {
+  edit: (list: string[]) => string[]
+): Promise<boolean> {
   try {
     const { data, error } = await supabase
       .from('campaigns')
       .select('explored_rooms')
       .eq('id', campaignId)
       .maybeSingle();
-    if (error || !data) return;
+    if (error || !data) return false;
     const list = asList(data.explored_rooms);
-    const next = withEntry(list, entry);
-    if (next === list) return;
+    const next = edit(list);
+    if (next === list) return true;
     const { error: writeError } = await supabase
       .from('campaigns')
       .update({ explored_rooms: next })
       .eq('id', campaignId);
-    if (writeError) console.warn('[explored] Could not save:', writeError.message);
+    if (writeError) {
+      console.warn('[explored] Could not save:', writeError.message);
+      return false;
+    }
+    return true;
   } catch (err) {
     console.warn('[explored] Could not save:', err);
+    return false;
   }
+}
+
+/** Adds an entry to a campaign's list; true when saved. */
+export function addExploredEntry(
+  supabase: SupabaseClient,
+  campaignId: string,
+  entry: string
+): Promise<boolean> {
+  return editExploredList(supabase, campaignId, (list) => withEntry(list, entry));
+}
+
+/** Removes a room's mark from a campaign's list; true when saved. */
+export function removeExploredMark(
+  supabase: SupabaseClient,
+  campaignId: string,
+  room: ExploredRoom
+): Promise<boolean> {
+  return editExploredList(supabase, campaignId, (list) => withoutMark(list, room));
 }
 
 export { asList as exploredList };

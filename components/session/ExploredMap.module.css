@@ -127,11 +127,157 @@
   color: var(--gold);
   border-color: var(--gold-dim);
 }
+/* Level tabs (or the map's name) on the left, Mark explored on the right,
+   clear of the close button. */
+.toolbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-right: 2.5rem;
+}
+.toolbarTitle {
+  font-family: var(--font-heading);
+  font-size: 0.8125rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--gold);
+  align-self: center;
+}
 .tabs {
   display: flex;
   flex-wrap: wrap;
   gap: 0.375rem;
-  padding-right: 2.5rem;
+}
+.markBtn,
+.emptyMarkBtn {
+  flex-shrink: 0;
+  padding: 0.25rem 0.75rem;
+  background: none;
+  border: 1px solid var(--gold);
+  font-family: var(--font-heading);
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  color: var(--gold);
+  cursor: pointer;
+}
+.markBtn:hover,
+.emptyMarkBtn:hover {
+  background: var(--gold-subtle);
+}
+.markBtnActive,
+.markBtnActive:hover {
+  background: var(--gold);
+  color: var(--on-accent);
+}
+.markBtn:focus-visible,
+.emptyMarkBtn:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+.emptyMarkBtn {
+  align-self: flex-start;
+}
+
+/* Room markers while marking: boxed room numbers, as printed on a module map.
+   Sizes are set in map units by the component; strokes stay a fixed width. */
+.marker {
+  outline: none;
+}
+.markerBox {
+  stroke-width: 1.5px;
+}
+.markerText {
+  font-family: var(--font-heading);
+  font-weight: 600;
+  pointer-events: none;
+  user-select: none;
+}
+.markerOpen,
+.markerMarked {
+  cursor: pointer;
+}
+.markerOpen .markerBox {
+  fill: var(--void);
+  stroke: var(--gold);
+}
+.markerOpen .markerText {
+  fill: var(--gold);
+}
+.markerOpen:hover .markerBox {
+  fill: var(--void-surface);
+  stroke-width: 2.5px;
+}
+.markerMarked .markerBox {
+  fill: var(--gold);
+  stroke: var(--gold);
+}
+.markerMarked .markerText {
+  fill: var(--on-accent);
+}
+.markerMarked:hover .markerBox {
+  stroke: var(--ivory);
+}
+.markerLocked .markerBox {
+  fill: var(--void-surface);
+  stroke: var(--ivory-muted);
+}
+.markerLocked .markerText {
+  fill: var(--ivory-muted);
+}
+.marker:focus-visible .markerBox {
+  stroke: var(--crimson);
+  stroke-width: 3px;
+}
+.markerSaving {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.markingHelp {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem 1.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-family: var(--font-body);
+  font-size: 0.7875rem;
+  color: var(--ivory-muted);
+}
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+.swatch {
+  display: inline-block;
+  width: 0.875rem;
+  height: 0.875rem;
+  border: 1.5px solid;
+}
+.swatchOpen {
+  background: var(--void);
+  border-color: var(--gold);
+}
+.swatchMarked {
+  background: var(--gold);
+  border-color: var(--gold);
+}
+.swatchLocked {
+  background: var(--void-surface);
+  border-color: var(--ivory-muted);
+}
+.error {
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: 0.8125rem;
+  color: var(--crimson);
 }
 .tab {
   padding: 0.25rem 0.625rem;
@@ -194,5 +340,8 @@
   }
   .dialog {
     padding: 1rem;
+  }
+  .toolbar {
+    flex-wrap: wrap;
   }
 }
