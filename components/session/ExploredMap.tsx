@@ -7,11 +7,15 @@
 // exits (secret, false and trap doors) of explored rooms stay under a patch of
 // fog until the party walks through them or the player marks one found. A
 // mini map sits in the right bar; selecting it opens the full map, with a tab
-// per explored map. Drawn in the browser from data already stored (map page
-// images and the map scan's rooms), so it costs no AI. Shown only with AI
-// Assist on (SessionPageClient) and for campaigns whose uploads have maps.
+// per explored map. In the full map, Mark explored puts a numbered marker on
+// every room (on every map) so the player can reveal rooms the party explored
+// before the map kept track, without moving the party; a room marked by
+// mistake can be fogged again, but never one the party visited in play.
+// Drawn in the browser from data already stored (map page images and the map
+// scan's rooms), so it costs no AI. Shown only with AI Assist on
+// (SessionPageClient) and for campaigns whose uploads have maps.
 
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { mapImagePath } from '@/lib/rag/map-image-path';
@@ -21,9 +25,13 @@ import {
   exploredRoomSet,
   foundEntry,
   foundExitSet,
+  markEntry,
+  markedOnlySet,
+  removeExploredMark,
   roomId,
   seenEntry,
   withEntry,
+  withoutMark,
   type ExploredRoom,
 } from '@/lib/maps/explored';
 import {
@@ -212,6 +220,15 @@ function usePageImage(userId: string, campaignId: string, page: MapPage | undefi
   return image && id && image.id === id ? image : null;
 }
 
+/** Marking rooms explored on the full map. */
+interface Marking {
+  /** Rooms (roomId) only marked explored: these can be fogged again. */
+  markedOnly: Set<string>;
+  /** Rooms (roomId) whose change is still saving. */
+  saving: Set<string>;
+  onToggle: (roomKey: string) => void;
+}
+
 interface FogViewProps {
   page: MapPage;
   image: { url: string; width: number; height: number };
@@ -219,13 +236,32 @@ interface FogViewProps {
   position: SavedPosition | null;
   mini?: boolean;
   onPatch?: (patch: Patch) => void;
+  marking?: Marking;
 }
 
 /** An SVG polygon's points attribute. */
 const polygonPoints = (points: { x: number; y: number }[]) =>
   points.map((p) => `${p.x},${p.y}`).join(' ');
 
-function FogView({ page, image, explored, position, mini = false, onPatch }: FogViewProps) {
+/** A room key as printed on its marker: "Room 12." shows as "12". */
+const markerText = (key: string) =>
+  key
+    .trim()
+    .replace(/^room\s+/i, '')
+    .replace(/[.:)]+$/, '');
+
+const byRoomKey = (a: { key: string }, b: { key: string }) =>
+  markerText(a.key).localeCompare(markerText(b.key), undefined, { numeric: true });
+
+function FogView({
+  page,
+  image,
+  explored,
+  position,
+  mini = false,
+  onPatch,
+  marking,
+}: FogViewProps) {
   const fogMaskId = useId();
   const shroudMaskId = useId();
   const blurId = useId();
@@ -243,8 +279,9 @@ function FogView({ page, image, explored, position, mini = false, onPatch }: Fog
   };
   const found = foundExitSet(explored, hiddenOf);
   const current = pageOfPosition([page], position) ? position!.roomKey : null;
+  const exploredKeys = exploredOn(page, exploredRoomSet(explored));
   const shapes = fogShapes(rooms, {
-    explored: exploredOn(page, exploredRoomSet(explored)),
+    explored: exploredKeys,
     isFound: (roomKey, exit) => found.has(foundEntry(roomOf(page, roomKey), exit)),
     current,
     width: image.width,
@@ -340,7 +377,127 @@ function FogView({ page, image, explored, position, mini = false, onPatch }: Fog
             }}
           />
         ))}
+      {marking && (
+        <RoomMarkers
+          page={page}
+          image={image}
+          view={view}
+          spacing={shapes.spacing}
+          exploredKeys={exploredKeys}
+          current={current}
+          marking={marking}
+        />
+      )}
     </svg>
+  );
+}
+
+interface RoomMarkersProps {
+  page: MapPage;
+  image: { width: number; height: number };
+  view: { width: number; height: number };
+  spacing: number;
+  /** Room keys explored on the page (normKey). */
+  exploredKeys: Set<string>;
+  current: string | null;
+  marking: Marking;
+}
+
+/**
+ * A numbered marker on each room, like the room numbers printed on a module
+ * map: an open box for a room not explored (select to mark it), a filled one
+ * for a room the player marked (select to fog it again), and a muted one for
+ * a room the party visited in play (it stays revealed). Sized to the view,
+ * so they read the same on any screen, and kept smaller than the gap between
+ * rooms so neighbours don't overlap.
+ */
+function RoomMarkers({
+  page,
+  image,
+  view,
+  spacing,
+  exploredKeys,
+  current,
+  marking,
+}: RoomMarkersProps) {
+  const size = Math.min(Math.max(view.width, view.height) * 0.024, spacing * 0.6);
+  return (
+    <g>
+      {[...page.rooms].sort(byRoomKey).map((r) => {
+        const key = normKey(r.key);
+        const id = roomId(roomOf(page, r.key));
+        const isCurrent = current !== null && normKey(current) === key;
+        const marked = marking.markedOnly.has(id) && !isCurrent;
+        const locked = !marked && (isCurrent || exploredKeys.has(key));
+        const saving = marking.saving.has(id);
+        const text = markerText(r.key);
+        const width = Math.max(size, size * 0.62 * text.length + size * 0.45);
+        const cx = r.x * image.width;
+        const cy = r.y * image.height;
+        const box = (
+          <>
+            <rect
+              className={styles.markerBox}
+              x={cx - width / 2}
+              y={cy - size / 2}
+              width={width}
+              height={size}
+              vectorEffect="non-scaling-stroke"
+            />
+            <text
+              className={styles.markerText}
+              x={cx}
+              y={cy}
+              fontSize={size * 0.58}
+              textAnchor="middle"
+              dominantBaseline="central"
+            >
+              {text}
+            </text>
+          </>
+        );
+        if (locked) {
+          return (
+            <g
+              key={id}
+              className={`${styles.marker} ${styles.markerLocked}`}
+              role="img"
+              aria-label={`Room ${text}, explored in play`}
+            >
+              <title>{`Room ${text}: explored in play`}</title>
+              {box}
+            </g>
+          );
+        }
+        const toggle = () => {
+          if (!saving) marking.onToggle(r.key);
+        };
+        const action = marked ? 'Fog it again' : 'Mark explored';
+        return (
+          <g
+            key={id}
+            className={`${styles.marker} ${marked ? styles.markerMarked : styles.markerOpen}${
+              saving ? ` ${styles.markerSaving}` : ''
+            }`}
+            role="button"
+            tabIndex={0}
+            aria-pressed={marked}
+            aria-busy={saving}
+            aria-label={`Room ${text}${marked ? ', marked explored' : ''}. ${action}.`}
+            onClick={toggle}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                toggle();
+              }
+            }}
+          >
+            <title>{`Room ${text}: ${action.toLowerCase()}`}</title>
+            {box}
+          </g>
+        );
+      })}
+    </g>
   );
 }
 
@@ -358,6 +515,11 @@ export default function ExploredMap({ campaignId, refreshKey }: ExploredMapProps
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<string | null>(null);
   const [pendingPatch, setPendingPatch] = useState<{ page: MapPage; patch: Patch } | null>(null);
+  const [marking, setMarking] = useState(false);
+  const [saving, setSaving] = useState<Set<string>>(new Set());
+  const [error, setError] = useState('');
+  // Mark changes save one at a time, so quick clicks can't overwrite each other.
+  const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
 
   useEffect(() => {
     let cancelled = false;
@@ -375,7 +537,9 @@ export default function ExploredMap({ campaignId, refreshKey }: ExploredMapProps
     (p) => p === current || exploredOn(p, explored).size > 0
   );
   const miniPage = current ?? shownPages.at(-1);
-  const fullPage = shownPages.find((p) => p.id === tab) ?? miniPage;
+  // While marking, every map is offered, explored or not.
+  const tabPages = marking ? (data?.pages ?? []) : shownPages;
+  const fullPage = tabPages.find((p) => p.id === tab) ?? miniPage ?? data?.pages[0];
   const miniImage = usePageImage(data?.userId ?? '', campaignId, miniPage);
   const fullImage = usePageImage(data?.userId ?? '', campaignId, open ? fullPage : undefined);
 
@@ -384,7 +548,59 @@ export default function ExploredMap({ campaignId, refreshKey }: ExploredMapProps
   const close = () => {
     setOpen(false);
     setPendingPatch(null);
+    setMarking(false);
+    setError('');
   };
+
+  const openFull = (page: MapPage, startMarking = false) => {
+    setTab(page.id);
+    setMarking(startMarking);
+    setOpen(true);
+  };
+
+  const markedOnly = markedOnlySet(data.explored);
+
+  // Shown at once, saved in turn; put back if the save fails.
+  const toggleRoom = (page: MapPage, roomKey: string) => {
+    const room = roomOf(page, roomKey);
+    const id = roomId(room);
+    const unmark = markedOnly.has(id);
+    const apply = (undo: boolean) =>
+      setData(
+        (d) =>
+          d && {
+            ...d,
+            explored:
+              unmark !== undo
+                ? withoutMark(d.explored, room)
+                : withEntry(d.explored, markEntry(room)),
+          }
+      );
+    apply(false);
+    setError('');
+    setSaving((s) => new Set(s).add(id));
+    saveQueue.current = saveQueue.current.then(async () => {
+      const supabase = createClient();
+      const ok = unmark
+        ? await removeExploredMark(supabase, campaignId, room)
+        : await addExploredEntry(supabase, campaignId, markEntry(room));
+      if (!ok) {
+        apply(true);
+        setError('Could not save the map. Please try again.');
+      }
+      setSaving((s) => {
+        const next = new Set(s);
+        next.delete(id);
+        return next;
+      });
+    });
+  };
+
+  // Two maps under one name (printed on two pages, say) are told apart by page.
+  const tabLabel = (page: MapPage) =>
+    tabPages.some((p) => p !== page && p.label === page.label)
+      ? `${page.label} (page ${page.pageNumber})`
+      : page.label;
 
   const markFound = async () => {
     if (!pendingPatch) return;
@@ -402,15 +618,21 @@ export default function ExploredMap({ campaignId, refreshKey }: ExploredMapProps
     <div className={styles.section}>
       <div className={styles.sectionLabel}>Map</div>
       {!miniPage ? (
-        <p className={styles.empty}>The map fills in as the party explores.</p>
+        <>
+          <p className={styles.empty}>The map fills in as the party explores.</p>
+          <button
+            type="button"
+            className={styles.emptyMarkBtn}
+            onClick={() => openFull(data.pages[0], true)}
+          >
+            Mark rooms already explored
+          </button>
+        </>
       ) : (
         <button
           type="button"
           className={styles.miniButton}
-          onClick={() => {
-            setTab(miniPage.id);
-            setOpen(true);
-          }}
+          onClick={() => openFull(miniPage)}
           aria-label="Open the full explored map"
         >
           {miniImage && !('failed' in miniImage) ? (
@@ -445,25 +667,41 @@ export default function ExploredMap({ campaignId, refreshKey }: ExploredMapProps
             >
               <X size={16} />
             </button>
-            {shownPages.length > 1 && (
-              <div className={styles.tabs} role="tablist">
-                {shownPages.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={p.id === fullPage.id}
-                    className={`${styles.tab}${p.id === fullPage.id ? ` ${styles.tabActive}` : ''}`}
-                    onClick={() => {
-                      setTab(p.id);
-                      setPendingPatch(null);
-                    }}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-            )}
+            <div className={styles.toolbar}>
+              {tabPages.length > 1 ? (
+                <div className={styles.tabs} role="tablist">
+                  {tabPages.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={p.id === fullPage.id}
+                      className={`${styles.tab}${p.id === fullPage.id ? ` ${styles.tabActive}` : ''}`}
+                      onClick={() => {
+                        setTab(p.id);
+                        setPendingPatch(null);
+                      }}
+                    >
+                      {tabLabel(p)}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <span className={styles.toolbarTitle}>{fullPage.label}</span>
+              )}
+              <button
+                type="button"
+                className={`${styles.markBtn}${marking ? ` ${styles.markBtnActive}` : ''}`}
+                aria-pressed={marking}
+                onClick={() => {
+                  setMarking((m) => !m);
+                  setPendingPatch(null);
+                  setError('');
+                }}
+              >
+                {marking ? 'Done' : 'Mark explored'}
+              </button>
+            </div>
             <div className={styles.fullArea}>
               {fullImage && !('failed' in fullImage) ? (
                 <FogView
@@ -472,11 +710,25 @@ export default function ExploredMap({ campaignId, refreshKey }: ExploredMapProps
                   explored={data.explored}
                   position={data.position}
                   onPatch={(patch) => setPendingPatch({ page: fullPage, patch })}
+                  marking={
+                    marking
+                      ? {
+                          markedOnly,
+                          saving,
+                          onToggle: (roomKey) => toggleRoom(fullPage, roomKey),
+                        }
+                      : undefined
+                  }
                 />
               ) : (
                 <MapImageState image={fullImage} />
               )}
             </div>
+            {error && (
+              <p className={styles.error} role="alert">
+                {error}
+              </p>
+            )}
             {pendingPatch ? (
               <div className={styles.confirmBar} role="alert">
                 <span>
@@ -501,10 +753,38 @@ export default function ExploredMap({ campaignId, refreshKey }: ExploredMapProps
                   Cancel
                 </button>
               </div>
+            ) : marking ? (
+              <div className={styles.markingHelp}>
+                <p className={styles.hint}>
+                  Select each room the party has already explored; select a room you marked to fog
+                  it again. Use the tabs for other levels. The party doesn&apos;t move.
+                </p>
+                <ul className={styles.legend} aria-label="Room markers">
+                  <li>
+                    <span className={`${styles.swatch} ${styles.swatchOpen}`} aria-hidden="true" />
+                    Not explored
+                  </li>
+                  <li>
+                    <span
+                      className={`${styles.swatch} ${styles.swatchMarked}`}
+                      aria-hidden="true"
+                    />
+                    Marked by you
+                  </li>
+                  <li>
+                    <span
+                      className={`${styles.swatch} ${styles.swatchLocked}`}
+                      aria-hidden="true"
+                    />
+                    Explored in play (stays revealed)
+                  </li>
+                </ul>
+              </div>
             ) : (
               <p className={styles.hint}>
                 Explored areas stay revealed; the party&apos;s room is the bright one. Fogged
-                patches hide features the party hasn&apos;t found; select one to mark it found.
+                patches hide features the party hasn&apos;t found; select one to mark it found. To
+                reveal rooms explored earlier, choose Mark explored.
               </p>
             )}
           </div>

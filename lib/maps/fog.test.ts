@@ -5,10 +5,13 @@ import {
   exploredRoomSet,
   foundEntry,
   foundExitSet,
+  markEntry,
+  markedOnlySet,
   roomEntry,
   roomId,
   seenEntry,
   withEntry,
+  withoutMark,
   type ExploredRoom,
 } from './explored';
 import {
@@ -97,6 +100,28 @@ describe('explored trail', () => {
     expect(foundExitSet([roomEntry(at('12')), roomEntry(at('13', 'Level 2'))], hidden).size).toBe(
       0
     );
+  });
+
+  it('reveals a room marked explored, and only marked rooms can be unmarked', () => {
+    let list = withEntry([roomEntry(at('11'))], markEntry(at('5')));
+    list = withEntry(list, markEntry(at('5')));
+    list = withEntry(list, markEntry(at('11')));
+    expect(list.filter((e) => e === markEntry(at('5')))).toHaveLength(1);
+    expect(exploredRoomSet(list).has(roomId(at('5')))).toBe(true);
+    // Room 11 is on the trail (the Game Master moved the party there): not unmarkable.
+    expect([...markedOnlySet(list)]).toEqual([roomId(at('5'))]);
+    const after = withoutMark(withoutMark(list, at('5')), at('11'));
+    expect(exploredRoomSet(after).has(roomId(at('5')))).toBe(false);
+    expect(exploredRoomSet(after).has(roomId(at('11')))).toBe(true);
+    expect(withoutMark(after, at('5'))).toBe(after);
+  });
+
+  it('never counts a marked room as a step on the trail', () => {
+    // A mark between two moves doesn't separate them...
+    const walk = [roomEntry(at('12')), markEntry(at('9')), roomEntry(at('13'))];
+    expect(foundExitSet(walk, hidden).has(door12)).toBe(true);
+    // ...nor does a mark next to a move make a walk through the secret door.
+    expect(foundExitSet([roomEntry(at('12')), markEntry(at('13'))], hidden).size).toBe(0);
   });
 
   it('drops repeat visits first, then the oldest rooms, and never a found mark', () => {
