@@ -49,7 +49,7 @@ const MAX_HEADING_ROWS = 1_000;
  * Bumped when the lookup changes, so entries saved with the party's position
  * by an older version are looked up again rather than reused.
  */
-export const ROOM_KEY_VERSION = 4;
+export const ROOM_KEY_VERSION = 5;
 
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -319,6 +319,22 @@ export function extractKeyedEntry(
   abbreviation: string | null
 ): string | null {
   return readEntry(content, roomKey, abbreviation)?.entry ?? null;
+}
+
+/**
+ * The passages that come first in the module: on the earliest page, and on
+ * that page the earliest chunk when the order is known. Others on the same
+ * spot stay in the running.
+ */
+export function earliestPassages<T extends { place: TextPlace }>(found: T[]): T[] {
+  // Page numbers only compare within one file.
+  if (found.length < 2 || new Set(found.map((c) => c.place.file)).size > 1) return found;
+  const firstPage = Math.min(...found.map((c) => c.place.page));
+  const onPage = found.filter((c) => c.place.page === firstPage);
+  const ordered = onPage.filter((c) => c.place.order !== null);
+  if (ordered.length !== onPage.length) return onPage;
+  const firstOrder = Math.min(...ordered.map((c) => c.place.order!));
+  return onPage.filter((c) => c.place.order === firstOrder);
 }
 
 /**
@@ -669,6 +685,9 @@ async function lookUpRoomKeyText(
       shortlist = shortlistEntries(found.filter((c) => rank(c) < 2));
       const best = Math.min(...shortlist.map(rank));
       shortlist = shortlist.filter((c) => rank(c) === best);
+      // Within the level's own section, the room key comes before any
+      // appendix (encounter or treasure tables numbered the same way).
+      if (best === 0) shortlist = earliestPassages(shortlist);
     }
 
     const chosen = await chooseCandidate(supabase, room, shortlist);

@@ -20,7 +20,8 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import './pdf-polyfills';
-import { getDocumentProxy, extractText } from 'unpdf';
+import { getDocumentProxy } from 'unpdf';
+import { pageTextWithLabelsInPlace, type PageTextItem } from './page-text';
 import { chunkText } from './chunk';
 import { embedBatch } from './embed';
 import { extractYoutubeVideoId } from '@/lib/scenes/youtube';
@@ -71,8 +72,25 @@ export async function ingestCampaignPdf(
   let pages: number;
   if (isPdf) {
     const pdf = await getDocumentProxy(new Uint8Array(fileBuffer));
-    const { text: perPage } = await extractText(pdf, { mergePages: false });
-    pageTexts = perPage.map((t) => t.trim());
+    // Room labels printed in the margin are put back in front of their own
+    // line (lib/rag/page-text.ts); otherwise the text is read as extracted.
+    pageTexts = [];
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const { items } = await (await pdf.getPage(p)).getTextContent();
+      const pageItems: PageTextItem[] = items
+        .filter(
+          (item): item is Extract<typeof item, { str: string }> & { width: number; hasEOL?: boolean } =>
+            'str' in item
+        )
+        .map((item) => ({
+          str: item.str,
+          x: item.transform[4],
+          y: item.transform[5],
+          width: item.width,
+          hasEOL: item.hasEOL,
+        }));
+      pageTexts.push(pageTextWithLabelsInPlace(pageItems).trim());
+    }
     pages = pageTexts.length;
   } else {
     pageTexts = [fileBuffer.toString('utf-8').trim()];
@@ -135,6 +153,7 @@ export async function ingestCampaignPdf(
           category: 'module',
           title: fileName,
           chunkIndex: chunk.chunkIndex,
+          textVersion: TEXT_INDEX_VERSION,
           indexRun: run,
           ...(chunk.pageNumber != null ? { pageNumber: chunk.pageNumber } : {}),
           ...(youtubeVideoId ? { youtubeVideoId } : {}),
@@ -229,19 +248,28 @@ async function replaceOlderRuns(
 }
 
 /**
- * Text indexed before this time could have been written without chunk order;
- * everything indexed since has it. Only such older rows qualify a file for the
- * free one-time upgrade, so the upgrade can't be repeated at will.
+ * How module text is read. Each row records it (metadata.textVersion), and a
+ * file whose text was read an older way is read again once, for free:
+ * 1 (no field): before 2, without chunk order or room labels put back in
+ *   place;
+ * 2: chunk order (chunkIndex) and margin room labels in front of their line
+ *   (lib/rag/page-text.ts).
  */
-export const ORDERED_INDEX_SINCE = '2026-12-15T00:00:00Z';
+export const TEXT_INDEX_VERSION = 2;
 
 /**
- * Whether a file still has text indexed before chunks recorded their place on
- * the page (chunkIndex), so a room's entry can't be read on in exact order.
- * A run cut short (a timeout, say) leaves those rows in place, so the file
- * still qualifies and the next run tidies up.
+ * Only rows indexed before this time qualify a file for the free re-read, so
+ * it can't be repeated at will: everything indexed since is the current
+ * version.
  */
-export async function needsOrderedReindex(
+export const TEXT_INDEX_SINCE = '2026-12-20T00:00:00Z';
+
+/**
+ * Whether a file still has text read an older way (no textVersion), indexed
+ * before TEXT_INDEX_SINCE. A run cut short (a timeout, say) leaves those
+ * rows in place, so the file still qualifies and the next run tidies up.
+ */
+export async function needsTextReindex(
   supabase: SupabaseClient,
   campaignId: string,
   fileName: string
@@ -253,8 +281,8 @@ export async function needsOrderedReindex(
     .eq('source_type', 'user_pdf')
     .eq('metadata->>title', fileName)
     .neq('metadata->>category', 'map_layout')
-    .is('metadata->>chunkIndex', null)
-    .lt('created_at', ORDERED_INDEX_SINCE)
+    .is('metadata->>textVersion', null)
+    .lt('created_at', TEXT_INDEX_SINCE)
     .limit(1);
   return (data ?? []).length > 0;
 }

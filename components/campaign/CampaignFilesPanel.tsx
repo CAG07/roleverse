@@ -329,7 +329,7 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
           supabase
             .from('campaign_embeddings')
             .select(
-              'title:metadata->>title, chunkIndex:metadata->>chunkIndex, category:metadata->>category'
+              'title:metadata->>title, textVersion:metadata->>textVersion, category:metadata->>category'
             )
             .eq('campaign_id', campaignId)
             .eq('source_type', 'user_pdf'),
@@ -341,20 +341,20 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
 
       type IndexedRow = {
         title: string | null;
-        chunkIndex: string | null;
+        textVersion: string | null;
         category: string | null;
       };
       const rows = (indexedRows ?? []) as IndexedRow[];
       const indexedNames = new Set(
         rows.map((r) => r.title).filter((title): title is string => !!title)
       );
-      // Text indexed before each chunk recorded its place on the page
-      // (chunkIndex): read once more, so a room's entry can be read on across
-      // chunks in the right order. Text only; maps aren't read again. Any
-      // such row left (a run cut short) asks again; the server decides.
+      // Text read an older way (no textVersion: before chunk order and room
+      // labels put back in place): read once more, so room entries are whole
+      // and in order. Text only; maps aren't read again. Any such row left (a
+      // run cut short) asks again; the server decides.
       const needsReindex = new Set(
         rows
-          .filter((r) => r.title && r.category !== 'map_layout' && r.chunkIndex === null)
+          .filter((r) => r.title && r.category !== 'map_layout' && r.textVersion === null)
           .map((r) => r.title as string)
       );
 

@@ -113,10 +113,13 @@ const BUILD_ENCOUNTER_TOOL: Anthropic.Messages.Tool = {
 const UPDATE_LOCATION_TOOL: Anthropic.Messages.Tool = {
   name: 'updateLocation',
   description:
-    'Call this once when the party moves to a genuinely new area (not on every turn, and not ' +
-    'for a return visit to an already-established area). Never call it when the party stays ' +
-    'where they are: rolls, searches, opening or failing to open a door, fighting or talking in ' +
-    'place are not moves; the current position and its map picture are already in front of you. ' +
+    'Call this once for each genuinely new area the party moves into or looks into (not on every ' +
+    'turn, and not for a return visit to an already-established area); a chain of actions can ' +
+    'pass through several, called in order. Never call it when the party stays where they are: ' +
+    'rolls, searches, failing to open a door, fighting or talking in place are not moves; the ' +
+    'current position and its map picture are already in front of you. Opening a door into a ' +
+    "numbered room is: call it with that room's room_key, so its module entry comes back before " +
+    'you describe what they see. ' +
     'Each call delays the reply by several seconds. Compose a short label for where the ' +
     'party now is in your own words (e.g. "entrance courtyard", "room 12", "the old watchtower") ' +
     "rather than reusing the player's exact wording. If the campaign has an uploaded module, " +
@@ -549,6 +552,25 @@ function buildGameMasterSystem(
     '  the "Module / Adventure" section or the "Uploaded Notes on Changing the Maps" section of a turn',
     '  explicitly lets the Game Master add to the module. Where two uploads disagree about the',
     '  same place, the more recently added upload is right for that place.',
+    "- On an uploaded module's maps, a numbered room's contents come from its module entry. When",
+    '  the party opens a door into, looks into or enters a numbered room on the map, call',
+    '  updateLocation with its room_key first and describe what they see from the entry it',
+    '  returns, even from the doorway; never describe the room as empty or furnished before',
+    '  that. If no entry comes back, describe only what the map shows, plainly, and move on.',
+    "- On an uploaded module's maps, a successful search or trap-finding roll finds only what",
+    '  the module entry or the map has at that spot. If the module has no trap, secret door,',
+    '  treasure or monster there, the party finds nothing; never add one to reward a good roll,',
+    '  under the same rule as above. (Elsewhere, the license to invent for narrative gaps holds.)',
+    '- Resolve each roll for the action it was made for, and narrate events in the order they',
+    '  happen. Never move the party past a door, room or junction they have not chosen to pass.',
+    '- Players often declare a chain of actions with conditions ("check the door for traps and',
+    '  open it if none are found"; "if the room is empty, go on down the hall and check the next',
+    '  door", with a roll for each step). Carry the chain out step by step, in order, applying each',
+    '  roll to the step it names; a step in the chain counts as the player choosing to pass that',
+    '  place. Look up each numbered room as the chain reaches it (updateLocation for each, in',
+    '  order). Stop and hand back to the player at the first step whose condition is not met, or',
+    '  as soon as something happens they would want to react to (a creature, a trap or secret',
+    '  found, a sound, a locked door), and say which steps were not taken.',
     '- Describe scenes, environments, and NPC actions vividly.',
     '- Voice NPCs in-character as part of your narration. When a player speaks to an NPC,',
     '  respond as that NPC in first person with bracketed stage directions when fitting.',
@@ -599,10 +621,11 @@ function buildGameMasterSystem(
     "  non-numeric reference instead, don't guess a page number for it — ask which page it's",
     '  on, or fall back to your normal retrieval. Never mention the tool or state the page',
     '  number back to the player.',
-    '- When the party moves to a genuinely new area, call the updateLocation tool once with a',
-    '  short label for where they now are, composed in your own words. Do not call it when they',
-    '  act where they already are (a roll, a search, trying a door that stays shut): their',
-    '  position and its map picture are already in this turn. When they enter a',
+    '- When the party moves into (or opens a door and looks into) a genuinely new area, call the',
+    '  updateLocation tool once for it with a short label for where they now are, composed in',
+    '  your own words; a chain of actions through several areas calls it for each, in order. Do',
+    '  not call it when they act where they already are (a roll, a search, trying a door that',
+    '  stays shut): their position and its map picture are already in this turn. When they enter a',
     '  numbered or lettered room on one of the Known Maps below, also pass room_key exactly as',
     '  listed there (and map_label with level_change only when stairs or similar took them to a',
     '  different level), so the room is looked up exactly and saved as their position. In an',
