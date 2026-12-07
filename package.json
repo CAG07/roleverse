@@ -63,7 +63,7 @@
     "@types/pdf-parse": "^1.1.4",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.2.4",
-    "@vitest/coverage-v8": "^5.1.0",
+    "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^10.15.0",
     "eslint-config-next": "^16.4.5",
     "eslint-config-prettier": "^10.1.9",
