@@ -16,7 +16,15 @@
 import { createClient } from '@/lib/supabase/server';
 import { loadMapView, mapImagePath, type MapBox, type MapPoint, type MapView } from '@/lib/rag/map-images';
 import { ROOM_KEY_VERSION, findRoomKeyText } from './room-key';
-import { addExploredEntry, roomEntry } from '@/lib/maps/explored';
+import {
+  addExploredEntry,
+  exploredList,
+  foundEntry,
+  foundExitSet,
+  roomEntry,
+  type ExploredRoom,
+} from '@/lib/maps/explored';
+import { hiddenExitsOf, normKey, parseExits, type HiddenExit } from '@/lib/maps/fog';
 
 /** Every name the campaign's maps go by (as played and as scanned), for recognising each level's section in the module. */
 export function levelLabelsOf(maps: CampaignMap[]): string[] {
@@ -277,15 +285,77 @@ export async function findMapRoom(
   return { room, neighbors };
 }
 
-export async function getMapPosition(campaignId: string): Promise<MapPosition | null> {
+/** The party's saved position and the explored list (for hidden exits found), read together. */
+export async function getMapState(
+  campaignId: string
+): Promise<{ position: MapPosition | null; explored: string[] }> {
   const supabase = await createClient();
   const { data } = await supabase
     .from('campaigns')
-    .select('current_map_position')
+    .select('current_map_position, explored_rooms')
     .eq('id', campaignId)
     .maybeSingle();
   const value = data?.current_map_position as MapPosition | null | undefined;
-  return value && typeof value.mapLabel === 'string' && typeof value.roomKey === 'string' ? value : null;
+  return {
+    position: value && typeof value.mapLabel === 'string' && typeof value.roomKey === 'string' ? value : null,
+    explored: exploredList(data?.explored_rooms),
+  };
+}
+
+export async function getMapPosition(campaignId: string): Promise<MapPosition | null> {
+  return (await getMapState(campaignId)).position;
+}
+
+/** The campaign's explored list (lib/maps/explored.ts). */
+export async function getExploredList(campaignId: string): Promise<string[]> {
+  return (await getMapState(campaignId)).explored;
+}
+
+/** A scanned room as the explored list names it. */
+export function exploredRoomOf(room: MapRoomRecord): ExploredRoom {
+  return { fileName: room.fileName, pageNumber: room.pageNumber, mapLabel: room.sourceLabel, roomKey: room.roomKey };
+}
+
+export const HIDDEN_EXITS_HEADING =
+  "Hidden exits (the characters don't know about these until they find them; follow the hidden exits rules):";
+
+function describeHiddenExit(room: MapRoomRecord, exit: HiddenExit): string {
+  const side = exit.direction ? `, ${exit.direction} ${exit.via === 'trap door' ? 'side' : 'wall'}` : '';
+  const target = exit.to.toLowerCase();
+  const to =
+    target === 'corridor'
+      ? `a corridor${exit.reaches.length > 0 ? ` leading to ${exit.reaches.map((k) => `Room ${k}`).join(', ')}` : ''}`
+      : target === 'outside'
+        ? 'the outside'
+        : `Room ${exit.to}`;
+  return `Room ${room.roomKey}${side}: ${exit.via} to ${to}`;
+}
+
+/**
+ * One line per hidden exit (secret, false or trap door) of these rooms, saying
+ * whether the party has found it: found when marked found on the map, recorded
+ * by the Game Master (recordHiddenExitFound), or walked through
+ * (lib/maps/explored.ts).
+ */
+export function hiddenExitLines(rooms: MapRoomRecord[], explored: string[]): string[] {
+  const exitsOf = new Map(rooms.map((r) => [r, hiddenExitsOf(parseExits(r.content))]));
+  const sameRoom = (a: ExploredRoom, b: MapRoomRecord) =>
+    a.fileName === b.fileName &&
+    a.pageNumber === b.pageNumber &&
+    a.mapLabel === b.sourceLabel &&
+    normKey(a.roomKey) === normKey(b.roomKey);
+  const found = foundExitSet(explored, (room) => {
+    const record = rooms.find((r) => sameRoom(room, r));
+    return record ? (exitsOf.get(record) ?? []) : [];
+  });
+  return rooms.flatMap((room) =>
+    (exitsOf.get(room) ?? []).map((exit) =>
+      found.has(foundEntry(exploredRoomOf(room), exit))
+        ? `- ${describeHiddenExit(room, exit)}. FOUND by the party: describe it normally.`
+        : `- ${describeHiddenExit(room, exit)}. NOT FOUND: describe only the wall, floor or whatever hides ` +
+          'it, as it plainly looks; never mention or hint at the exit.'
+    )
+  );
 }
 
 /** Longest saved spot name; the Game Master's labels are a few words. */
@@ -378,7 +448,8 @@ export function formatPosition(
   neighbors: MapRoomRecord[],
   beside = false,
   spot?: string,
-  keyText?: string | null
+  keyText?: string | null,
+  hiddenExits: string[] = []
 ): string {
   const where = beside
     ? `The party is in an unnumbered spot (an entrance, corridor or junction) beside Room ${room.roomKey} on ` +
@@ -391,6 +462,7 @@ export function formatPosition(
   if (neighbors.length > 0) {
     lines.push('', 'Connected rooms on the same map:', '', neighbors.map((n) => n.content).join('\n\n'));
   }
+  if (hiddenExits.length > 0) lines.push('', HIDDEN_EXITS_HEADING, '', hiddenExits.join('\n'));
   return lines.join('\n');
 }
 
@@ -530,7 +602,7 @@ export async function fetchMapContext(campaignId: string, userId: string, includ
 
     // Restore on the map holding the exact scanned map it was saved on, so a
     // duplicate name in another upload can't make it ambiguous.
-    const position = await getMapPosition(campaignId);
+    const { position, explored } = await getMapState(campaignId);
     const savedMap = mapOfPosition(maps, position);
     const found =
       position && savedMap ? await findMapRoom(campaignId, savedMap.mapLabel, position.roomKey, [savedMap]) : null;
@@ -555,7 +627,14 @@ export async function fetchMapContext(campaignId: string, userId: string, includ
       maps,
       knownMaps: formatKnownMaps(maps),
       currentPosition: found
-        ? formatPosition(found.room, found.neighbors, position?.beside === true, position?.spot, keyText)
+        ? formatPosition(
+            found.room,
+            found.neighbors,
+            position?.beside === true,
+            position?.spot,
+            keyText,
+            hiddenExitLines([found.room, ...found.neighbors], explored)
+          )
         : '',
       currentView:
         found && view ? { mapLabel: found.room.mapLabel, roomKey: found.room.roomKey, view } : null,

@@ -8,7 +8,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mapRooms = vi.hoisted(() => ({
   clearMapPosition: vi.fn(),
   findMapRoom: vi.fn(),
+  getExploredList: vi.fn(async () => [] as string[]),
   getMapPosition: vi.fn(),
+  hiddenExitLines: vi.fn(() => [] as string[]),
   listCampaignMaps: vi.fn(),
   loadCampaignMaps: vi.fn(async () => null),
   saveMapPosition: vi.fn(),
@@ -18,6 +20,7 @@ vi.mock('./map-rooms', async () => {
   const { playMapOfPosition } = await import('@/lib/rag/map-links');
   return {
     ...mapRooms,
+    HIDDEN_EXITS_HEADING: 'Hidden exits:',
     inPlayMatches: <T,>(_maps: unknown, matches: T[]) => matches,
     levelLabelsOf: () => [],
     mapOfPosition: (maps: Parameters<typeof playMapOfPosition>[0], position: Parameters<typeof playMapOfPosition>[1] | null) =>

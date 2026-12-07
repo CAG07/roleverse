@@ -41,7 +41,10 @@ import { findRoomKeyText } from './room-key';
 import {
   clearMapPosition,
   findMapRoom,
+  getExploredList,
   getMapPosition,
+  HIDDEN_EXITS_HEADING,
+  hiddenExitLines,
   inPlayMatches,
   levelLabelsOf,
   listCampaignMaps,
@@ -79,6 +82,10 @@ export interface MapRoomResult {
   moduleEntryNote?: string;
   room: string;
   connectedRooms: string[];
+  /** The hidden exits of this room and the connected ones, each marked found or not found. */
+  hiddenExits?: string[];
+  /** How to treat hiddenExits, sent with them. */
+  hiddenExitsNote?: string;
 }
 
 export interface UpdateLocationMatch {
@@ -116,6 +123,7 @@ export async function executeUpdateLocation(
   let mapRoom: MapRoomResult | undefined;
   let note: string | undefined;
   let mapRoomRecord: MapRoomRecord | undefined;
+  let neighborRecords: MapRoomRecord[] = [];
   // The room's own module entry, looked up alongside the module search below.
   // Not for an unnumbered spot beside a room: the party isn't in it.
   let entryLookup: Promise<string | null> = Promise.resolve(null);
@@ -155,6 +163,7 @@ export async function executeUpdateLocation(
       const beside = input.beside_room === true;
       if (!beside) entryLookup = findRoomKeyText(context.campaignId, found.room, levelLabelsOf(maps));
       mapRoomRecord = found.room;
+      neighborRecords = found.neighbors;
       mapRoom = {
         mapLabel: found.room.mapLabel,
         roomKey: found.room.roomKey,
@@ -198,6 +207,12 @@ export async function executeUpdateLocation(
     if (moduleEntry) {
       mapRoom.moduleEntry = moduleEntry;
       mapRoom.moduleEntryNote = MODULE_ENTRY_NOTE;
+    }
+    // Read after the move is saved: walking through a hidden exit marks it found.
+    const hiddenExits = hiddenExitLines([mapRoomRecord, ...neighborRecords], await getExploredList(context.campaignId));
+    if (hiddenExits.length > 0) {
+      mapRoom.hiddenExits = hiddenExits;
+      mapRoom.hiddenExitsNote = HIDDEN_EXITS_HEADING;
     }
   }
 
