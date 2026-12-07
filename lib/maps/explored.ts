@@ -6,6 +6,8 @@
 //   seen|<file>|<page>|<map>|<room key>     a position the player set by hand
 //   mark|<file>|<page>|<map>|<room key>     a room the player marked explored on the map
 //   found|<file>|<page>|<map>|<room key>|<wall>|<exit>  a hidden exit marked found
+//                                           (by the player on the map, or by the Game Master's
+//                                           recordHiddenExitFound when the party finds it in play)
 // The room and seen entries form the party's trail, in order. Two Game
 // Master moves next to each other in it are a walk from one room to the
 // next: going through a secret door between them marks that door found. A

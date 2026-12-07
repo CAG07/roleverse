@@ -30,6 +30,7 @@ import { gameMasterOutputConfig, gameMasterThinking } from './effort';
 import { displayFileName } from '@/lib/rag/map-links';
 import type { MapView } from '@/lib/rag/map-images';
 import type { UpdateLocationInput } from '../tools/update-location';
+import { executeRecordHiddenExit, type RecordHiddenExitInput } from '../tools/record-hidden-exit';
 import { executeReferencePage } from '../tools/reference-page';
 import type { ReferencePageInput } from '../tools/reference-page';
 import { executeTool, getToolDefinitions } from '../server';
@@ -167,6 +168,38 @@ const UPDATE_LOCATION_TOOL: Anthropic.Messages.Tool = {
       },
     },
     required: ['location_label'],
+  },
+};
+
+// ---------------------------------------------------------------------------
+// recordHiddenExitFound Anthropic tool definition
+// ---------------------------------------------------------------------------
+
+const RECORD_HIDDEN_EXIT_TOOL: Anthropic.Messages.Tool = {
+  name: 'recordHiddenExitFound',
+  description:
+    'Call this when the party finds a hidden exit (a secret door, false door or trap door) on a ' +
+    "mapped level: a search whose roll succeeds, or the game system's passive chance. Call it before " +
+    'narrating the discovery. It marks the exit found, so the hidden exits lines list it as found on ' +
+    "later turns and the player's map shows it. Never call it for a search that fails.",
+  input_schema: {
+    type: 'object' as const,
+    properties: {
+      via: {
+        type: 'string',
+        enum: ['secret door', 'false door', 'trap door'],
+        description: 'What was found, as the hidden exits lines name it',
+      },
+      direction: {
+        type: 'string',
+        description: 'The wall it is in, as the hidden exits lines give it (e.g. "west"), when they give one',
+      },
+      room_key: {
+        type: 'string',
+        description: "The room it is in, on the party's current map; leave out for the party's own room",
+      },
+    },
+    required: ['via'],
   },
 };
 
@@ -398,6 +431,7 @@ function buildToolList(): Anthropic.Messages.Tool[] {
     BUILD_ENCOUNTER_TOOL,
     FLAG_NPC_TOOL,
     UPDATE_LOCATION_TOOL,
+    RECORD_HIDDEN_EXIT_TOOL,
     FLAG_HP_CHANGE_TOOL,
     REFERENCE_PAGE_TOOL,
     VIEW_MAP_TOOL,
@@ -561,6 +595,19 @@ function buildGameMasterSystem(
     '  the module entry or the map has at that spot. If the module has no trap, secret door,',
     '  treasure or monster there, the party finds nothing; never add one to reward a good roll,',
     '  under the same rule as above. (Elsewhere, the license to invent for narrative gaps holds.)',
+    '- Hidden exits rules. Secret doors, false doors and trap doors, and whatever hides them (a',
+    '  tapestry, a bookcase, a statue, a loose stone, an illusory wall), are unknown to the',
+    '  characters until they find them, even though you can see them in the scan notes, the module',
+    "  entry and the map picture (its secret door marks). Until found, describe the wall, floor or",
+    '  concealing object only as it plainly looks; never name, hint at, count or list the hidden',
+    '  exit among the ways out, and never let the party walk through it. Describe a clue to it only',
+    '  if the module entry itself gives one. The "Hidden exits" lines with the party\'s position say',
+    '  which hidden exits are FOUND and which are NOT FOUND.',
+    '- The party finds a hidden exit only (a) by searching that place, with the player rolling under',
+    "  the game system's own rules, or (b) by the system's passive chance (such as an AD&D elf",
+    "  passing within range, or 5E passive Perception), which you roll secretly with the roll-dice",
+    '  tool and never mention. When they find one, call recordHiddenExitFound, then narrate the',
+    '  discovery; from then on it is known and described normally. A failed search finds nothing.',
     '- Resolve each roll for the action it was made for, and narrate events in the order they',
     '  happen. Never move the party past a door, room or junction they have not chosen to pass.',
     '- Players often declare a chain of actions with conditions ("check the door for traps and',
@@ -1026,6 +1073,22 @@ async function executeToolBlock(
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'updateLocation failed';
+      return {
+        type: 'tool_result',
+        tool_use_id: block.id,
+        content: `Error: ${msg}`,
+        is_error: true,
+      };
+    }
+  }
+
+  if (block.name === 'recordHiddenExitFound') {
+    const input = block.input as RecordHiddenExitInput;
+    try {
+      const result = await executeRecordHiddenExit(input, context);
+      return { type: 'tool_result', tool_use_id: block.id, content: JSON.stringify(result, null, 2) };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'recordHiddenExitFound failed';
       return {
         type: 'tool_result',
         tool_use_id: block.id,
