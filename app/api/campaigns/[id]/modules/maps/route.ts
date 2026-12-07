@@ -7,19 +7,25 @@
 // PUT  { fileName }  — start (or restart, for "Re-scan maps") a scan: find
 //                      which pages hold maps.
 // POST { fileName }  — read the scan's next unread map page and save its rooms.
+// PATCH { fileName, pageNumber } — add a page the search missed (a PDF's map
+//                      the player names by page number); POST then reads it.
 // PUT and POST return 409 { busy: true } while another request is working on
 // the same scan (a second tab, or a page still finishing after a reload).
 
 import { NextRequest, NextResponse } from 'next/server';
 
 import { findMapPages, indexMapPage, type MapPageContext } from '@/lib/rag/index-map-pages';
-import { hasMapsToRead } from '@/lib/rag/module-file-types';
+import { hasMapsToRead, isImageMapFile } from '@/lib/rag/module-file-types';
+import { pdfPageCount } from '@/lib/rag/pdf-pages';
 import {
+  addMapPage,
+  addMapPageProblem,
   claimNewScan,
   claimReadingScan,
   finishFindingPages,
   listMapScans,
   nextUnreadPage,
+  pagesWithMaps,
   recordPageResult,
   reopenUnreadPages,
   scanNeedsRestart,
@@ -84,10 +90,14 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
   // improvement. A current, clean scan is never restarted: it would cost a
   // vision call per map page for the same result. Checked before anything is
   // claimed or charged.
+  // Pages already read with a map stay map pages, so a fresh search can't
+  // lose one it misses (a page the player added, say).
+  let keepPages: number[] = [];
   try {
     const existing = (await listMapScans(supabase, id)).find((s) => s.fileName === fileName) ?? null;
     if (existing?.busy) return NextResponse.json(BUSY, { status: 409 });
     if (!scanNeedsRestart(existing)) return NextResponse.json(UP_TO_DATE, { status: 409 });
+    keepPages = existing ? pagesWithMaps(existing.pageResults) : [];
     // Only some pages couldn't be read: read just those again (each read is
     // charged as a page read in POST), not the whole file.
     const retryPages = existing ? unreadPages(existing) : [];
@@ -134,7 +144,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       gameSystem: access.gameSystem,
       fileName,
       fileBuffer: file.buffer,
-    });
+    }, keepPages);
     await finishFindingPages(supabase, id, fileName, { mapPages });
     return NextResponse.json({ mapPages });
   } catch (err) {
@@ -199,5 +209,45 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     return NextResponse.json({ scan: await recordPageResult(supabase, id, scan, result) });
   } catch (err) {
     return NextResponse.json({ error: errorMessage(err, 'Failed to read map page') }, { status: 500 });
+  }
+}
+
+// Adds a page the search missed. Nothing is read or charged here: the page is
+// queued, and POST reads it (one page read, as for any map page).
+export async function PATCH(request: NextRequest, { params }: RouteParams) {
+  const { id } = await params;
+  const access = await authAndCampaign(id);
+  if (access.error !== null) return NextResponse.json({ error: access.error }, { status: access.status });
+
+  let body: { fileName?: unknown; pageNumber?: unknown };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+  }
+  const fileName = typeof body.fileName === 'string' ? body.fileName : '';
+  if (!fileName || !hasMapsToRead(fileName) || isImageMapFile(fileName)) {
+    return NextResponse.json({ error: 'Map pages can be added to PDF files only.' }, { status: 400 });
+  }
+  const { supabase, user } = access;
+
+  try {
+    const scan = (await listMapScans(supabase, id)).find((s) => s.fileName === fileName) ?? null;
+    if (scan?.busy) return NextResponse.json(BUSY, { status: 409 });
+    const problem = addMapPageProblem(scan, body.pageNumber);
+    if (problem || !scan) return NextResponse.json({ error: problem }, { status: 400 });
+
+    const file = await downloadModuleFile(supabase, user.id, id, fileName);
+    if (file.error !== null) throw new Error(file.error);
+    const outOfRange = addMapPageProblem(scan, body.pageNumber, await pdfPageCount(file.buffer));
+    if (outOfRange) return NextResponse.json({ error: outOfRange }, { status: 400 });
+
+    const pageNumber = body.pageNumber as number;
+    if (!(await addMapPage(supabase, id, scan, pageNumber))) {
+      return NextResponse.json(BUSY, { status: 409 });
+    }
+    return NextResponse.json({ pageNumber });
+  } catch (err) {
+    return NextResponse.json({ error: errorMessage(err, 'Failed to add the map page.') }, { status: 500 });
   }
 }

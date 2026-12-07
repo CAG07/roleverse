@@ -207,6 +207,58 @@
   color: var(--ivory-dim);
 }
 
+/* "Missed a map? Add its page": a page number for a PDF map the search missed. */
+.addPageForm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.5rem;
+}
+.addPageLabel {
+  font-family: var(--font-body);
+  font-size: 0.8125rem;
+  color: var(--ivory-muted);
+}
+.addPageInput {
+  width: 4.5rem;
+  padding: 0.15rem 0.375rem;
+  background: var(--void-surface);
+  border: var(--rule-thin);
+  font-family: var(--font-body);
+  font-size: 0.8125rem;
+  color: var(--ivory);
+}
+.addPageInput:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 1px;
+}
+.btnAddPage {
+  flex-shrink: 0;
+  padding: 0.15rem 0.5rem;
+  background: transparent;
+  border: 1px solid var(--gold);
+  font-family: var(--font-heading);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--gold);
+  cursor: pointer;
+}
+.btnAddPage:hover:not(:disabled) {
+  background: var(--gold-subtle);
+}
+.btnAddPage:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.addPageError {
+  flex-basis: 100%;
+  font-family: var(--font-body);
+  font-size: 0.8125rem;
+  color: var(--crimson);
+}
+
 .btnDelete {
   flex-shrink: 0;
   display: flex;

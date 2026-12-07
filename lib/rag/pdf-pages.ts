@@ -109,6 +109,11 @@ export function imageDimensions(buf: Buffer): { width: number; height: number } 
   return null;
 }
 
+/** How many pages a PDF has. */
+export async function pdfPageCount(fileBuffer: Buffer): Promise<number> {
+  return (await getDocumentProxy(new Uint8Array(fileBuffer))).numPages;
+}
+
 /** The full page plus four overlapping zoomed tiles (2×2) of one map page. */
 export async function renderMapPage(fileBuffer: Buffer, pageNumber: number): Promise<MapPageImages> {
   const pdf = await getDocumentProxy(new Uint8Array(fileBuffer));

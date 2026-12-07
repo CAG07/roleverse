@@ -2,6 +2,9 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  addMapPageProblem,
+  mergeMapPages,
+  pagesWithMaps,
   CLAIM_TIMEOUT_MS,
   nextUnreadPage,
   scanCanRetry,
@@ -120,5 +123,38 @@ describe('toMapScan', () => {
     const scan = toMapScan({ ...row, claimed_at: null, created_at: '2026-12-01T00:00:00Z', map_links: links }, now);
     expect(scan.createdAt).toBe('2026-12-01T00:00:00Z');
     expect(scan.mapLinks).toEqual(links);
+  });
+});
+
+describe('adding a missed map page', () => {
+  const done = { status: 'done' as const, mapPages: [4, 11] };
+
+  it('keeps every page already read with a map when the search starts over', () => {
+    const results = [
+      { pageNumber: 11, mapsFound: 1, read: true },
+      { pageNumber: 4, mapsFound: 2, read: true },
+      { pageNumber: 7, mapsFound: 0, read: true },
+      { pageNumber: 9, mapsFound: 1, read: false },
+    ];
+    expect(pagesWithMaps(results)).toEqual([4, 11]);
+    expect(mergeMapPages([11, 2], pagesWithMaps(results))).toEqual([2, 4, 11]);
+  });
+
+  it('accepts a new page within the file', () => {
+    expect(addMapPageProblem(done, 14)).toBeNull();
+    expect(addMapPageProblem(done, 14, 32)).toBeNull();
+    expect(addMapPageProblem({ status: 'failed', mapPages: [] }, 3, 32)).toBeNull();
+  });
+
+  it('refuses a page that is not a whole page number, missing, already a map, or mid-scan', () => {
+    expect(addMapPageProblem(done, 0)).toBe('Enter a page number.');
+    expect(addMapPageProblem(done, 2.5)).toBe('Enter a page number.');
+    expect(addMapPageProblem(done, '3')).toBe('Enter a page number.');
+    expect(addMapPageProblem(done, 40, 32)).toBe("Page 40 doesn't exist; this file has 32 pages.");
+    expect(addMapPageProblem(done, 11)).toBe('Page 11 has already been read for maps.');
+    expect(addMapPageProblem({ status: 'reading', mapPages: [4] }, 5)).toBe(
+      'Maps for this file are still being read.'
+    );
+    expect(addMapPageProblem(null, 5)).toBe("This file's maps haven't been looked for yet.");
   });
 });
