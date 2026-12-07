@@ -30,6 +30,7 @@ import {
   type MapTranscription,
 } from './map-vision';
 import { isImageMapFile, mapNameFromFile } from './module-file-types';
+import { mergeMapPages } from './map-scans';
 import type { ChunkMetadata } from './types';
 
 export interface MapPageContext {
@@ -75,13 +76,15 @@ export async function deleteMapChunks(
  * Returns the page numbers that hold maps. Existing map data is only touched
  * once classification has succeeded: pages that no longer hold a map lose
  * their old rows here, and map pages keep theirs until indexMapPage has a
- * replacement ready. A failed scan leaves everything as it was.
+ * replacement ready. A failed scan leaves everything as it was. keepPages
+ * (pages already read with a map, such as one the player added) stay map
+ * pages even when the search misses them this time.
  */
-export async function findMapPages(ctx: MapPageContext): Promise<number[]> {
+export async function findMapPages(ctx: MapPageContext, keepPages: number[] = []): Promise<number[]> {
   // An uploaded image is one map; there are no pages to check.
   const mapPages = isImageMapFile(ctx.fileName)
     ? [1]
-    : await classifyMapPages(await renderPageThumbnails(ctx.fileBuffer));
+    : mergeMapPages(await classifyMapPages(await renderPageThumbnails(ctx.fileBuffer)), keepPages);
   await deleteStaleMapChunks(ctx, mapPages);
   await deleteMapImages(ctx.supabase, ctx.userId, ctx.campaignId, ctx.fileName, mapPages).catch((err) =>
     console.warn('[map-pages] Failed to remove old map images:', err)

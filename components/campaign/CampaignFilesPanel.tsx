@@ -5,7 +5,7 @@ import { createClient } from '@/lib/supabase/client';
 import { assertWithinQuota, getUsedBytes } from '@/lib/storage/check-quota';
 import { ConfirmModal } from '@/components/ui/ConfirmModal';
 import { MAP_SCAN_VERSION } from '@/lib/rag/map-scan-version';
-import { scanCanRetry } from '@/lib/rag/map-scans';
+import { pagesWithMaps, scanCanRetry } from '@/lib/rag/map-scans';
 import {
   IMAGE_MAP_EXTENSIONS,
   IMAGE_MAP_MIME_TYPES,
@@ -52,6 +52,8 @@ interface FileEntry {
   readingMaps?: boolean;
   /** The map scan failed or left a page unread: show "Try again". */
   canRetry?: boolean;
+  /** Why the page typed into "Add a map page" couldn't be added. */
+  addPageError?: string;
 }
 
 interface MapPageResult {
@@ -81,10 +83,13 @@ function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
 }
 
-/** Final status line after every map page has been read. */
-function describeMapResults(results: MapPageResult[]): string {
+/** Final status line after every map page has been read; a PDF's names the pages. */
+function describeMapResults(results: MapPageResult[], namePages: boolean): string {
   const maps = results.reduce((sum, r) => sum + r.mapsFound, 0);
-  const parts = [`${plural(maps, 'map')} read`];
+  const pages = namePages ? pagesWithMaps(results) : [];
+  const where =
+    pages.length === 0 ? '' : ` (${pages.length === 1 ? 'page' : 'pages'} ${pages.join(', ')})`;
+  const parts = [`${plural(maps, 'map')} read${where}`];
   const unreadable = results.filter((r) => !r.read).map((r) => r.pageNumber);
   if (unreadable.length > 0) parts.push(`could not read page ${unreadable.join(', ')}`);
   const truncated = results.filter((r) => r.truncated).map((r) => r.pageNumber);
@@ -108,7 +113,9 @@ function describeScan(scan: MapScan): string {
     case 'failed':
       return scan.error ?? 'Failed to read maps.';
     case 'done':
-      return scan.mapPages.length === 0 ? 'No maps found' : describeMapResults(scan.pageResults);
+      return scan.mapPages.length === 0
+        ? 'No maps found'
+        : describeMapResults(scan.pageResults, !isImageMapFile(scan.fileName));
   }
 }
 
@@ -188,7 +195,8 @@ async function runMapScan(
   update({ readingMaps: true, canRetry: false, mapStatus: 'Looking for maps…' });
   try {
     let startOver = restart;
-    let scan: MapScan | null = null;
+    // Continuing: start from the saved progress.
+    let scan: MapScan | null = restart ? null : await loadScan();
     for (;;) {
       if (startOver) {
         startOver = false;
@@ -290,6 +298,8 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
   const [deleting, setDeleting] = useState(false);
   /** Files whose map reading this panel is already driving (guards double starts). */
   const scansInProgress = useRef(new Set<string>());
+  /** The page number typed into each PDF's "Add a map page" box. */
+  const [pageInputs, setPageInputs] = useState<Record<string, string>>({});
   /** Files whose one-time text-index upgrade this panel is running (guards double starts). */
   const upgradesInProgress = useRef(new Set<string>());
   /** Same-name map choices (MapLinkChoices); reloaded after each scan and each saved choice. */
@@ -480,6 +490,29 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
     await refreshMapChoices();
   };
 
+  // A map page the search missed, named by its page number: the server queues
+  // it, and the usual reading loop reads it (one page read).
+  const handleAddPage = async (name: string) => {
+    if (scansInProgress.current.has(name)) return;
+    const pageNumber = Number(pageInputs[name]);
+    updateFile(name, { addPageError: undefined });
+    const res = await fetch(`/api/campaigns/${campaignId}/modules/maps`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileName: name, pageNumber }),
+    }).catch(() => null);
+    if (!res || !res.ok) {
+      const body = res ? ((await res.json().catch(() => ({}))) as { error?: string }) : {};
+      updateFile(name, { addPageError: body.error ?? 'Could not add the page. Please try again.' });
+      return;
+    }
+    setPageInputs((prev) => ({ ...prev, [name]: '' }));
+    scansInProgress.current.add(name);
+    await runMapScan(campaignId, name, false, (changes) => updateFile(name, changes));
+    scansInProgress.current.delete(name);
+    await refreshMapChoices();
+  };
+
   const handleIndex = async (name: string) => {
     updateFile(name, { indexStatus: 'indexing', indexError: undefined, mapStatus: undefined });
     try {
@@ -662,7 +695,9 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
         PDF, plain text, or Markdown files are indexed automatically after upload. The Game Master
         uses them to run your module, and the Rules Arbiter uses them for rules questions, ahead of
         the built-in rules. Maps in PDFs, and map images (PNG, JPG, GIF) you upload for extra levels
-        or rooms, are read automatically. Everything you upload here is treated as part of the
+        or rooms, are read automatically. If a PDF map is missed, add its page under the file. A
+        hand-drawn or separately scanned map reads best uploaded as an image with numbered rooms.
+        Everything you upload here is treated as part of the
         module; when two uploads disagree, the newer one wins. PDFs still need a real text layer;
         fully scanned PDFs can&apos;t be indexed. Up to 50MB per file, 100MB total per campaign.
       </p>
@@ -720,6 +755,48 @@ export default function CampaignFilesPanel({ campaignId }: { campaignId: string 
                   )}
                 </div>
               )}
+              {/* A PDF map the search missed: the player names its page. */}
+              {f.indexStatus === 'indexed' &&
+                hasMapsToRead(f.name) &&
+                !isImageMapFile(f.name) &&
+                f.mapStatus &&
+                !f.readingMaps && (
+                  <form
+                    className={styles.addPageForm}
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleAddPage(f.name);
+                    }}
+                  >
+                    <label className={styles.addPageLabel} htmlFor={`add-page-${f.name}`}>
+                      Missed a map? Add its page
+                    </label>
+                    <input
+                      id={`add-page-${f.name}`}
+                      className={styles.addPageInput}
+                      type="number"
+                      min={1}
+                      inputMode="numeric"
+                      placeholder="Page"
+                      value={pageInputs[f.name] ?? ''}
+                      onChange={(e) =>
+                        setPageInputs((prev) => ({ ...prev, [f.name]: e.target.value }))
+                      }
+                    />
+                    <button
+                      type="submit"
+                      className={styles.btnAddPage}
+                      disabled={!pageInputs[f.name]}
+                    >
+                      Add
+                    </button>
+                    {f.addPageError && (
+                      <span className={styles.addPageError} role="alert">
+                        {f.addPageError}
+                      </span>
+                    )}
+                  </form>
+                )}
               {f.indexStatus === 'indexed' &&
                 hasMapsToRead(f.name) &&
                 mapChoices &&

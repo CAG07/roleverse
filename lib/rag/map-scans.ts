@@ -117,6 +117,72 @@ export function scanNeedsRestart(scan: ScanState | null): boolean {
   return scan.version < MAP_SCAN_VERSION || scanCanRetry(scan);
 }
 
+/** The pages read with at least one map on them, in page order. */
+export function pagesWithMaps(results: Pick<IndexMapPageResult, 'pageNumber' | 'mapsFound' | 'read'>[]): number[] {
+  return results
+    .filter((r) => r.read && r.mapsFound > 0)
+    .map((r) => r.pageNumber)
+    .sort((a, b) => a - b);
+}
+
+/**
+ * The map pages a fresh page search should read: the pages it found, plus
+ * every page already read with a map on it (one the player added, say), so a
+ * re-scan never loses a map the search misses this time.
+ */
+export function mergeMapPages(found: number[], keep: number[]): number[] {
+  return [...new Set([...found, ...keep])].sort((a, b) => a - b);
+}
+
+/**
+ * Why a page can't be added to a file's maps, or null when it can. The page
+ * count is checked only when given (it needs the file).
+ */
+export function addMapPageProblem(
+  scan: Pick<MapScan, 'status' | 'mapPages'> | null,
+  pageNumber: unknown,
+  pageCount?: number
+): string | null {
+  if (!scan) return "This file's maps haven't been looked for yet.";
+  if (scan.status === 'finding' || scan.status === 'reading') return 'Maps for this file are still being read.';
+  if (typeof pageNumber !== 'number' || !Number.isInteger(pageNumber) || pageNumber < 1) {
+    return 'Enter a page number.';
+  }
+  if (pageCount !== undefined && pageNumber > pageCount) {
+    return `Page ${pageNumber} doesn't exist; this file has ${pageCount} ${pageCount === 1 ? 'page' : 'pages'}.`;
+  }
+  if (scan.mapPages.includes(pageNumber)) return `Page ${pageNumber} has already been read for maps.`;
+  return null;
+}
+
+/**
+ * Adds a page the player says is a map to a finished scan and sets it back to
+ * reading, so the next step reads just that page. False when another request
+ * is working on the scan or it changed since it was read.
+ */
+export async function addMapPage(
+  supabase: SupabaseClient,
+  campaignId: string,
+  scan: MapScan,
+  pageNumber: number
+): Promise<boolean> {
+  const { data, error } = await supabase
+    .from('module_map_scans')
+    .update({
+      status: 'reading',
+      map_pages: mergeMapPages(scan.mapPages, [pageNumber]),
+      error: null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('campaign_id', campaignId)
+    .eq('file_name', scan.fileName)
+    .eq('status', scan.status)
+    .or(unclaimedFilter())
+    .select('file_name');
+  if (error) throw new Error(`Failed to add the map page: ${error.message}`);
+  return (data ?? []).length > 0;
+}
+
 /**
  * Sets a finished scan back to reading for just its unreadable pages: their
  * results are dropped, so the next steps read only those pages. False when
