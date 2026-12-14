@@ -2,7 +2,7 @@
 
 A tabletop RPG companion that brings **AI-powered DM assistance** to your solo campaigns. Use it on its own, or as a companion app alongside **Fantasy Grounds** or your own table.
 
-## 📜 Web App
+## Web App
 
 The three-column session layout with sidebar navigation, AI chat with scene display, and character sheet panel.
 
@@ -15,7 +15,7 @@ RoleVerse isn't a virtual tabletop and it doesn't replace one. It works alongsid
   <img src="https://github.com/user-attachments/assets/3a4b905f-182d-4f56-ae52-af336e83528c" alt="Fantasy Grounds Unity" />
 </a>
 
-## ✨ Features
+## Features
 
 ### AI Dungeon Master (3 Specialized Agents)
 
@@ -58,7 +58,7 @@ RoleVerse isn't a virtual tabletop and it doesn't replace one. It works alongsid
 - Cyberpunk 2020
 - Fallout 2d20
 
-## 🏗️ Technology Stack
+## Technology Stack
 
 | Layer          | Technology                                   |
 | -------------- | -------------------------------------------- |
@@ -70,18 +70,18 @@ RoleVerse isn't a virtual tabletop and it doesn't replace one. It works alongsid
 | **Embeddings** | Voyage AI voyage-3-lite                      |
 | **Hosting**    | Vercel                                       |
 
-## 📖 Documentation
+## Documentation
 
 - **[SETUP.md](docs/SETUP.md)** - Complete user instructions and troubleshooting
 - **[PRIVATE_ACCESS.md](docs/PRIVATE_ACCESS.md)** - How access works, and adding or removing a player
 - **[ARCHITECTURE.md](./docs/ARCHITECTURE.md)** - System architecture (Mermaid diagram + prose)
 - **[WORKSHOP.pdf](./docs/WORKSHOP.pdf)** - Guidelines for RPG resources and contributions
 
-## 📝 License
+## License
 
 GNU AFFERO GENERAL PUBLIC LICENSE Version 3
 
-## 🙏 Acknowledgments
+## Acknowledgments
 
 - **Anthropic** - Claude AI powers the DM agents and routing
 - **Voyage AI** - Embeddings for RAG
